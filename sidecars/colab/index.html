@@ -1711,7 +1711,6 @@
     (() => {
       const STORAGE_SPEC_KEY = 'colab-native-selected-spec';
       const STORAGE_INTERVAL_KEY = 'colab-native-interval-sec';
-      const USD_PER_CU = 0.0999;
 
       const el = {
         mainView: document.getElementById('mainView'),
@@ -2115,25 +2114,12 @@
         return pct >= 90 ? 'critical' : pct >= 75 ? 'warning' : 'ok';
       }
 
-      function estimateSpecRate(accelRaw, shapeRaw) {
-        const accel = String(accelRaw || 'NONE').replace(/^ACCELERATOR_TYPE_/, '').toUpperCase();
-        const shape = String(shapeRaw || 'STANDARD').replace(/^SHAPE_/, '').toUpperCase();
-        const high = shape === 'HIGHMEM';
-        const table = {
-          NONE: high ? 0.11 : 0.07,
-          CPU: high ? 0.11 : 0.07,
-          T4: high ? 1.58 : 1.47,
-          L4: high ? 2.45 : 2.32,
-          G4: high ? 2.65 : 2.50,
-          V100: high ? 5.36 : 5.05,
-          A100: high ? 13.11 : 6.86,
-          H100: high ? 16.50 : 15.30,
-          V28: 1.76,
-          V5E1: 1.61,
-          V6E1: 2.10,
-        };
-        const cuPerHour = table[accel] ?? (high ? 2.0 : 1.5);
-        return { cuPerHour, usdPerHour: cuPerHour * USD_PER_CU };
+      function getLiveRuntimeCuPerHour(rt) {
+        if (rt && rt.rate_is_live && rt.cu_per_hour != null) {
+          const val = Number(rt.cu_per_hour);
+          if (Number.isFinite(val) && val > 0) return val;
+        }
+        return null;
       }
 
       function renderTopbar() {
@@ -2805,10 +2791,9 @@
             `);
           }
 
-          const rate = estimateSpecRate(accel, spec.shape);
+          const liveCuPerHour = getLiveRuntimeCuPerHour(rt);
           const hoursRun = upMs != null ? upMs / 3600000 : null;
-          const usedCu = hoursRun != null ? hoursRun * rate.cuPerHour : null;
-          const usedUsd = hoursRun != null ? hoursRun * rate.usdPerHour : null;
+          const usedCu = hoursRun != null && liveCuPerHour != null ? hoursRun * liveCuPerHour : null;
 
           const timeBadges = [];
           if (upMs != null) {
@@ -2819,15 +2804,10 @@
               `<span title="启动于 ${escapeHtml(startClock)}${escapeHtml(lifeTip)}">运行 ${escapeHtml(formatDurationShort(upMs))}</span>`
             );
           }
-          if (usedCu != null) {
+          if (liveCuPerHour != null && usedCu != null) {
             const cuStr = usedCu < 10 ? usedCu.toFixed(2) : usedCu.toFixed(1);
-            const usdStr = usedUsd < 0.01 && usedUsd > 0 ? '<$0.01' : `$${usedUsd.toFixed(2)}`;
             timeBadges.push(
-              `<span style="color:var(--ag-fg);font-weight:500;" title="参考消耗速率: ~${rate.cuPerHour.toFixed(2)} CU/h ($${rate.usdPerHour.toFixed(2)}/h)">~${escapeHtml(cuStr)} CU (${escapeHtml(usdStr)})</span>`
-            );
-          } else {
-            timeBadges.push(
-              `<span title="参考消耗速率">~${rate.cuPerHour.toFixed(2)} CU/h ($${rate.usdPerHour.toFixed(2)}/h)</span>`
+              `<span style="color:var(--ag-fg);font-weight:500;" title="按 Colab 实时速率 ${liveCuPerHour.toFixed(2)} CU/h × 运行时长计算">~${escapeHtml(cuStr)} CU</span>`
             );
           }
           if (idleReleaseMs != null) {
@@ -2848,16 +2828,18 @@
             );
           }
 
+          const rateTitlePart = liveCuPerHour != null ? ` | 实时费率: ${liveCuPerHour.toFixed(2)} CU/h` : '';
+
           return `
             <div class="surface rt-card">
               <div class="row">
-                <div class="row-left" title="所属账号: ${escapeHtml(ownerEmail || ownerLabel)} | 实例 ID: ${escapeHtml(shortId || rt.name || '-')} | 费率: ~${rate.cuPerHour.toFixed(2)} CU/h">
+                <div class="row-left" title="所属账号: ${escapeHtml(ownerEmail || ownerLabel)} | 实例 ID: ${escapeHtml(shortId || rt.name || '-')}${rateTitlePart}">
                   <span class="status-dot online"></span>
                   <span class="rt-name">${escapeHtml(accel)}</span>
                   <span class="rt-chip">${escapeHtml(shape)}</span>
                   ${ownerLabel ? `<span class="rt-acc-chip${ownerActive ? ' active' : ''}" title="所属账号: ${escapeHtml(ownerEmail || ownerLabel)}">${escapeHtml(ownerLabel)}</span>` : ''}
                   ${region ? `<span class="rt-chip" title="机房区域: ${escapeHtml(region.code)}">${escapeHtml(region.label)}</span>` : ''}
-                  <span class="rt-chip">${rate.cuPerHour.toFixed(1)} CU/h</span>
+                  ${liveCuPerHour != null ? `<span class="rt-chip" title="Colab 实时消耗速率">${liveCuPerHour.toFixed(2)} CU/h</span>` : ''}
                 </div>
                 <div class="row-actions">
                   <button type="button" class="btn btn-sm" data-action="keepalive-now" data-account-id="${escapeHtml(ownerId)}" title="立即对该实例所属账号执行保活心跳并重置闲置倒计时">续期</button>
@@ -2898,11 +2880,9 @@
                   const accel = rawAccel === 'NONE' ? 'CPU' : rawAccel;
                   const rawShape = String(s.shape || 'STANDARD').replace(/^SHAPE_/, '');
                   const shape = formatShapeLabel(rawShape);
-                  const rate = estimateSpecRate(accel, rawShape);
-                  const priceTag = `~${rate.cuPerHour.toFixed(1)} CU/h ($${rate.usdPerHour.toFixed(2)}/h)`;
                   const disabled = !s.eligible ? 'disabled' : '';
                   const selected = k === state.selectedSpecKey ? 'selected' : '';
-                  return `<option value="${escapeHtml(k)}" ${selected} ${disabled}>${escapeHtml(accel)} (${escapeHtml(shape)}) · ${escapeHtml(priceTag)}${!s.eligible ? ' [无权限]' : ''}</option>`;
+                  return `<option value="${escapeHtml(k)}" ${selected} ${disabled}>${escapeHtml(accel)} (${escapeHtml(shape)})${!s.eligible ? ' [无权限]' : ''}</option>`;
                 })
                 .join('')
             : '<option value="">默认规格 (GPU / CPU)</option>';

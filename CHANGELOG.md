@@ -2,6 +2,14 @@
 
 All notable changes to `agy-colab-panel` are documented in this file.
 
+## [1.4.1] - 2026-12-15
+
+### Changed & Fixed
+- **修正实例 CU 费率展示策略，仅保留 Colab 实时准确值**：
+  - 彻底移除主面板（`sidecars/colab/index.html`）与右侧「概览」嵌入面板（`sidecars/colab/native-overview.mjs`）中不准确的硬编码静态估算价目表与美元折算估算，抢算力规格下拉框不再展示未经验证的估算价格。
+  - 新增 `sidecars/colab/pricing.mjs`（`resolveLiveRuntimeRate`），仅当账号当前恰好运行 1 台活跃实例且 `/tun/m/ccu-info` 返回的 `assignmentsCount <= 1`、存在有效 `consumptionRateHourly` 时，在实例卡片上展示 Colab 后端返回的精确实时速率（`CU/h`）及基于实时速率计算的已耗 CU；多实例并存或无法唯一归属时不展示误导性单台估算值（账号总览区仍持续展示实时总消耗速率）。
+  - 递增概览注入脚本版本至 `1.19.0`，并新增 `tests/pricing.test.mjs` 单元测试覆盖实时费率归属边界与无静态价目表回归校验。
+
 ## [1.4.0] - 2026-12-09
 
 ### Added

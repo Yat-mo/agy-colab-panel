@@ -105,6 +105,9 @@ git clone https://github.com/cyscjl/agy-colab-panel.git "$env:USERPROFILE\.gemin
 
 完整版本记录见 [CHANGELOG.md](CHANGELOG.md)。
 
+### v1.4.1
+- **实例 CU 费率改为仅展示 Colab 实时准确值**：彻底移除主面板与右侧「概览」面板中不准确的硬编码静态估算价格与美元折算，抢算力规格下拉框不再展示估算价；运行中实例仅在可唯一归属时展示 `/tun/m/ccu-info` 返回的实时精确 `CU/h` 速率，多实例并存或无实时数据时隐藏单台估算值，杜绝价格误导。
+
 ### v1.4.0
 - **多 Google Colab 账号管理、独立 OAuth 凭证与跨账号后台保活**（PR #2 及增强）：支持 `accounts.json` 多账号存储与旧版 `token.json` 自动迁移，支持按账号独立配置 `client_secret.json`，主面板升级为纵向账号卡片列表，跨账号统一展示运行中实例并标明归属，4 分钟后台保活错峰巡检全部已登录账号；内置 MCP 新增 `colab_accounts_switch` 并支持跨账号直接指定非激活账号抢算力。
 - **Antigravity 原生极简 UI 重构与性能优化**：统一暗/浅色中性视觉并适配窄屏宽度；右侧「概览」重构为「当前账号轻量下拉切换 + 多账号总 CU + 一键保活胶囊 + 跨账号实例 + 紧凑抢算力」；大幅优化侧边栏打开与概览渲染性能，消除高频回流与同步阻塞。

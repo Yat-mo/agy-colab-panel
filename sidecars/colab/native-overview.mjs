@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-export const INJECTED_SCRIPT_VERSION = '1.18.0';
+export const INJECTED_SCRIPT_VERSION = '1.19.0';
 
 export function getDevToolsPortFile() {
   if (process.env.ANTIGRAVITY_CDP_PORT_FILE) return process.env.ANTIGRAVITY_CDP_PORT_FILE;
@@ -522,28 +522,12 @@ export function buildInjectedScript(origin) {
     return pct >= 90 ? 'critical' : pct >= 75 ? 'warning' : 'ok';
   }
 
-  // Google Colab 各规格参考算力消耗率 (CU/h) 与折算美元单价 ($9.99 / 100 CU ≈ $0.10 / CU)
-  const USD_PER_CU = 0.0999;
-  function estimateSpecRate(accelRaw, shapeRaw) {
-    const accel = String(accelRaw || 'NONE').replace(/^ACCELERATOR_TYPE_/, '').toUpperCase();
-    const shape = String(shapeRaw || 'STANDARD').replace(/^SHAPE_/, '').toUpperCase();
-    const high = shape === 'HIGHMEM';
-    const table = {
-      NONE: high ? 0.11 : 0.07,
-      CPU: high ? 0.11 : 0.07,
-      T4: high ? 1.58 : 1.47,
-      L4: high ? 2.45 : 2.32,
-      G4: high ? 2.65 : 2.50,
-      V100: high ? 5.36 : 5.05,
-      A100: high ? 13.11 : 6.86,
-      H100: high ? 16.50 : 15.30,
-      V28: 1.76,
-      V5E1: 1.61,
-      V6E1: 2.10,
-    };
-    const cuPerHour = table[accel] ?? (high ? 2.0 : 1.5);
-    const usdPerHour = cuPerHour * USD_PER_CU;
-    return { cuPerHour, usdPerHour };
+  function getLiveRuntimeCuPerHour(rt) {
+    if (rt && rt.rate_is_live && rt.cu_per_hour != null) {
+      const val = Number(rt.cu_per_hour);
+      if (Number.isFinite(val) && val > 0) return val;
+    }
+    return null;
   }
 
   function escapeHtml(str) {
@@ -1045,10 +1029,9 @@ export function buildInjectedScript(origin) {
               \`);
             }
 
-            const rate = estimateSpecRate(accel, spec.shape);
+            const liveCuPerHour = getLiveRuntimeCuPerHour(rt);
             const hoursRun = upMs != null ? upMs / 3600000 : null;
-            const usedCu = hoursRun != null ? hoursRun * rate.cuPerHour : null;
-            const usedUsd = hoursRun != null ? hoursRun * rate.usdPerHour : null;
+            const usedCu = hoursRun != null && liveCuPerHour != null ? hoursRun * liveCuPerHour : null;
 
             const timeBadges = [];
             if (upMs != null) {
@@ -1056,12 +1039,13 @@ export function buildInjectedScript(origin) {
               const lifeTip = lifeReleaseMs != null ? \`，上限剩余约 \${formatDurationShort(lifeReleaseMs)} (最长 \${maxLifeHours}h)\` : '';
               timeBadges.push(\`<span title="启动于 \${escapeHtml(startClock)}\${escapeHtml(lifeTip)}">运行 \${escapeHtml(formatDurationShort(upMs))}</span>\`);
             }
-            if (usedCu != null) {
-              const cuStr = usedCu < 10 ? usedCu.toFixed(2) : usedCu.toFixed(1);
-              const usdStr = usedUsd < 0.01 && usedUsd > 0 ? '<$0.01' : \`$\${usedUsd.toFixed(2)}\`;
-              timeBadges.push(\`<span style="color:var(--cb-fg);font-weight:500;" title="参考消耗速率: ~\${rate.cuPerHour.toFixed(2)} CU/h ($\${rate.usdPerHour.toFixed(2)}/h)">~\${escapeHtml(cuStr)} CU (\${escapeHtml(usdStr)})</span>\`);
-            } else {
-              timeBadges.push(\`<span title="参考消耗速率">~\${rate.cuPerHour.toFixed(2)} CU/h ($\${rate.usdPerHour.toFixed(2)}/h)</span>\`);
+            if (liveCuPerHour != null) {
+              if (usedCu != null) {
+                const cuStr = usedCu < 10 ? usedCu.toFixed(2) : usedCu.toFixed(1);
+                timeBadges.push(\`<span style="color:var(--cb-fg);font-weight:500;" title="Colab 实时消耗速率: \${liveCuPerHour.toFixed(2)} CU/h">~\${escapeHtml(cuStr)} CU (\${liveCuPerHour.toFixed(2)} CU/h)</span>\`);
+              } else {
+                timeBadges.push(\`<span style="color:var(--cb-fg);font-weight:500;" title="Colab 实时消耗速率">\${liveCuPerHour.toFixed(2)} CU/h</span>\`);
+              }
             }
             if (idleReleaseMs != null) {
               const actClock = formatClockTime(jst.last_activity);
@@ -1075,10 +1059,12 @@ export function buildInjectedScript(origin) {
               timeBadges.push(\`<span style="\${kStyle}" title="Jupyter 活跃内核数: \${kernels}，连接数: \${conns}">内核 \${kernels}</span>\`);
             }
 
+            const rateTitlePart = liveCuPerHour != null ? \` | 实时费率: \${liveCuPerHour.toFixed(2)} CU/h\` : '';
+
             return \`
               <div class="cb-surface">
                 <div class="cb-row">
-                  <div class="cb-left" style="font-weight:600;" title="所属账号: \${escapeHtml(ownerEmail || ownerLabel)} | 实例 ID: \${escapeHtml(shortId || rt.name || '-')} | 费率: ~\${rate.cuPerHour.toFixed(2)} CU/h">
+                  <div class="cb-left" style="font-weight:600;" title="所属账号: \${escapeHtml(ownerEmail || ownerLabel)} | 实例 ID: \${escapeHtml(shortId || rt.name || '-')}\${rateTitlePart}">
                     <span class="cb-dot online"></span>
                     <span>\${escapeHtml(accel)}</span>
                     <span class="cb-chip">\${escapeHtml(shape)}</span>
@@ -1124,11 +1110,9 @@ export function buildInjectedScript(origin) {
               const accel = rawAccel === 'NONE' ? 'CPU' : rawAccel;
               const rawShape = String(s.shape || 'STANDARD').replace(/^SHAPE_/, '');
               const shape = rawShape === 'HIGHMEM' ? '高内存' : rawShape === 'STANDARD' ? '标准' : rawShape;
-              const rate = estimateSpecRate(accel, rawShape);
-              const priceTag = \`~\${rate.cuPerHour.toFixed(1)} CU/h ($\${rate.usdPerHour.toFixed(2)}/h)\`;
               const disabled = !s.eligible ? 'disabled' : '';
               const selected = k === state.selectedSpecKey ? 'selected' : '';
-              return \`<option value="\${escapeHtml(k)}" \${selected} \${disabled}>\${escapeHtml(accel)} (\${escapeHtml(shape)}) · \${escapeHtml(priceTag)}\${!s.eligible ? ' [无权限]' : ''}</option>\`;
+              return \`<option value="\${escapeHtml(k)}" \${selected} \${disabled}>\${escapeHtml(accel)} (\${escapeHtml(shape)})\${!s.eligible ? ' [无权限]' : ''}</option>\`;
             }).join('')
           : '<option value="">默认规格 (GPU / CPU)</option>';
 

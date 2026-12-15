@@ -31,6 +31,7 @@ import {
   probeProxyConnectivity,
   resolveEffectiveColabProxy,
 } from './proxy.mjs';
+import { resolveLiveRuntimeRate } from './pricing.mjs';
 import { DEFAULT_VERIFY_URL, detectLocalProxies } from './proxy-detect.mjs';
 import { createPluginUpdater } from './updater.mjs';
 
@@ -769,6 +770,26 @@ function normalizeSpec(item) {
   };
 }
 
+function attachRuntimeRateMetadata(runtimes, ccuInfo) {
+  const list = Array.isArray(runtimes) ? runtimes : [];
+  const hourlyRate = ccuInfo?.ok && ccuInfo.hourly_rate != null ? Number(ccuInfo.hourly_rate) : null;
+  const assignmentsCount =
+    ccuInfo?.ok && ccuInfo.assignments_count != null ? Number(ccuInfo.assignments_count) : null;
+  return list.map((item) => {
+    if (!item || typeof item !== 'object') return item;
+    const resolved = resolveLiveRuntimeRate({
+      accountHourlyRate: hourlyRate,
+      sameAccountRuntimeCount: list.length,
+      assignmentsCount,
+    });
+    return {
+      ...item,
+      cu_per_hour: resolved.cuPerHour,
+      rate_is_live: resolved.isLive,
+    };
+  });
+}
+
 function formatShapeShort(shape) {
   const raw = String(shape || 'STANDARD').replace(/^SHAPE_/, '');
   return raw === 'HIGHMEM' ? '高内存' : raw === 'STANDARD' ? '标准' : raw;
@@ -1438,13 +1459,15 @@ function buildAllAccountsRuntimes(store = loadAccountsStore()) {
     const rt = getAccountRuntime(acc.id);
     const snap = rt.lastOverviewSnapshot;
     const sum = rt.lastSummary;
+    const ccu = sum?.ccu_info || snap?.ccu_info || rt.lastCcuInfo || null;
     const sub = sum?.subscription || snap?.subscription || {};
     const tierCode = formatTierCode(sub);
-    const rts = Array.isArray(sum?.runtimes)
+    const rawRts = Array.isArray(sum?.runtimes)
       ? sum.runtimes
       : Array.isArray(snap?.runtimes)
         ? snap.runtimes
         : [];
+    const rts = attachRuntimeRateMetadata(rawRts, ccu);
     const label = acc.label || deriveAccountLabel(acc.email);
     for (const item of rts) {
       if (!item || typeof item !== 'object') continue;
@@ -1561,10 +1584,11 @@ async function fetchAccountSummaryOnly(acc) {
   const errors = [];
   const subscription = subRes.status === 'fulfilled' ? subRes.value : (errors.push(subRes.reason?.message || '订阅查询失败'), {});
   const rawRuntimes = rtRes.status === 'fulfilled' ? rtRes.value.runtimes || [] : (errors.push(rtRes.reason?.message || '实例查询失败'), []);
-  const runtimes = rawRuntimes.length > 0
+  const enrichedRuntimes = rawRuntimes.length > 0
     ? await enrichRuntimesWithStatus(rawRuntimes, { accountId: acc.id })
     : [];
   const ccuInfo = ccuRes.status === 'fulfilled' ? ccuRes.value : { ok: false, error: ccuRes.reason?.message || '查询余额失败' };
+  const runtimes = attachRuntimeRateMetadata(enrichedRuntimes, ccuInfo);
   const needsReauth = errors.some((e) => /insufficient authentication scopes|401/i.test(e));
 
   rt.lastSummary = {
@@ -1706,7 +1730,7 @@ async function getOverviewPayload({ manual = false, accountId = null } = {}) {
       rtRes.status === 'fulfilled'
         ? rtRes.value.runtimes || []
         : (rawReasons.push(rtRes.reason), errors.push(`实例: ${rtRes.reason.message}`), []);
-    const runtimes = await enrichRuntimesWithStatus(rawRuntimes, { accountId: acc.id });
+    const enrichedRuntimes = await enrichRuntimesWithStatus(rawRuntimes, { accountId: acc.id });
     const specs =
       specRes.status === 'fulfilled'
         ? (specRes.value.runtimeSpecs || specRes.value.specs || []).map(normalizeSpec)
@@ -1715,6 +1739,7 @@ async function getOverviewPayload({ manual = false, accountId = null } = {}) {
       ccuRes.status === 'fulfilled'
         ? ccuRes.value
         : { ok: false, error: ccuRes.reason?.message || '查询余额失败' };
+    const runtimes = attachRuntimeRateMetadata(enrichedRuntimes, ccuInfo);
 
     const hasPermError =
       rawReasons.some((r) => r?.status === 401 || r?.status === 403) ||
