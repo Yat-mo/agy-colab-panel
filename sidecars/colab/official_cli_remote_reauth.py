@@ -22,6 +22,12 @@ import time
 
 USERINFO_URL = "https://www.googleapis.com/oauth2/v3/userinfo"
 COLAB_URL = "https://colaboratory.googleapis.com/v1beta/subscription"
+PROJECTS_URL = "https://cloudresourcemanager.googleapis.com/v1/projects"
+COLAB_SERVICE_URL = (
+    "https://serviceusage.googleapis.com/v1/projects/{project}"
+    "/services/colaboratory.googleapis.com"
+)
+COLAB_SERVICE_ENABLE_URL = COLAB_SERVICE_URL + ":enable"
 QUOTA_PROJECT_PATTERN = re.compile(r"^[a-z][a-z0-9-]{4,28}[a-z0-9]$")
 EMAIL_PATTERN = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
 
@@ -205,38 +211,151 @@ def emit_error(directory, code, detail=""):
     print(f"REAUTH_ERROR={code}", flush=True)
 
 
-def validate_new_credential(directory, identity, credentials, quota_project, expected_email):
-    """Validate identity and permission before keyring replacement."""
-    if not session_is_active(directory, identity):
+def list_active_projects(session):
+    """Best-effort list of ACTIVE project ids the new credential can see."""
+    try:
+        response = session.get(PROJECTS_URL, timeout=20)
+    except Exception:
+        return []
+    if not response.ok:
+        return []
+    try:
+        payload = response.json()
+    except Exception:
+        return []
+    projects = payload.get("projects") if isinstance(payload, dict) else None
+    if not isinstance(projects, list):
+        return []
+    ids = []
+    for item in projects:
+        if not isinstance(item, dict):
+            continue
+        project_id = item.get("projectId")
+        if item.get("lifecycleState") != "ACTIVE" or not isinstance(project_id, str):
+            continue
+        if QUOTA_PROJECT_PATTERN.fullmatch(project_id) and project_id not in ids:
+            ids.append(project_id)
+    return ids
+
+
+def colab_probe(session, project_id, colab_url):
+    try:
+        return session.get(colab_url, headers={"x-goog-user-project": project_id}, timeout=20)
+    except Exception:
+        return None
+
+
+def enable_colab_api(session, project_id):
+    """One-time enable of colaboratory.googleapis.com on the account's own project."""
+    try:
+        response = session.post(COLAB_SERVICE_ENABLE_URL.format(project=project_id), json={}, timeout=30)
+    except Exception:
         return False
+    return bool(getattr(response, "ok", False))
+
+
+def discover_quota_project(credentials, authorized_session_class, colab_url):
+    """Find a project of this very account that can call the Colab API.
+
+    Prints only project ids (already visible in the panel) and never tokens.
+    """
+    session = authorized_session_class(credentials)
+    projects = list_active_projects(session)
+    if not projects:
+        return ""
+    blocked = []
+    for project_id in projects:
+        response = colab_probe(session, project_id, colab_url)
+        if response is not None and getattr(response, "ok", False):
+            return project_id
+        if getattr(response, "status_code", 0) == 403:
+            blocked.append(project_id)
+    # No project had the API enabled yet: enable it once on the first candidate
+    # (the account owns it, so this is the same one-click step done in the console).
+    for project_id in blocked[:1]:
+        print(f"DETAIL=colab_api_enable={project_id}", flush=True)
+        if not enable_colab_api(session, project_id):
+            continue
+        for _ in range(6):
+            time.sleep(3)
+            response = colab_probe(session, project_id, colab_url)
+            if response is not None and getattr(response, "ok", False):
+                return project_id
+    return ""
+
+
+def validate_new_credential(directory, identity, credentials, quota_project, expected_email):
+    """Validate identity and permission before keyring replacement.
+
+    Returns (ok, effective_quota_project). When the requested project cannot be
+    used by this credential, the account's own project is discovered instead.
+    """
+    if not session_is_active(directory, identity):
+        return False, quota_project
     try:
         from google.auth.transport.requests import AuthorizedSession
         from official_cli_loopback_login import LoopbackError, validate_credentials
     except Exception:
         emit_error(directory, "REAUTH_VALIDATION_FAILED")
-        return False
-    try:
-        validated_email = validate_credentials(
+        return False, quota_project
+
+    def attempt(project_id):
+        return validate_credentials(
             credentials,
             AuthorizedSession,
-            quota_project,
+            project_id,
             userinfo_url=USERINFO_URL,
             colab_url=COLAB_URL,
         )
-        if expected_email and validated_email != expected_email:
-            emit_error(directory, "REAUTH_ACCOUNT_IDENTITY_MISMATCH")
-            return False
+
+    primary_error = None
+    email = None
+    try:
+        email = attempt(quota_project)
     except LoopbackError as exc:
-        emit_error(
-            directory,
-            VALIDATION_ERROR_CODES.get(exc.code, "REAUTH_VALIDATION_FAILED"),
-            getattr(exc, "detail", ""),
-        )
-        return False
+        primary_error = exc
     except Exception:
         emit_error(directory, "REAUTH_VALIDATION_FAILED")
-        return False
-    return session_is_active(directory, identity)
+        return False, quota_project
+
+    if email is None:
+        if primary_error is None or primary_error.code != "COLAB_PERMISSION_DENIED":
+            emit_error(
+                directory,
+                VALIDATION_ERROR_CODES.get(getattr(primary_error, "code", ""), "REAUTH_VALIDATION_FAILED"),
+                getattr(primary_error, "detail", ""),
+            )
+            return False, quota_project
+        try:
+            discovered = discover_quota_project(credentials, AuthorizedSession, COLAB_URL)
+        except Exception:
+            discovered = ""
+        if not discovered or discovered == quota_project:
+            emit_error(
+                directory,
+                "REAUTH_COLAB_PERMISSION_DENIED",
+                getattr(primary_error, "detail", ""),
+            )
+            return False, quota_project
+        try:
+            email = attempt(discovered)
+        except LoopbackError as exc:
+            emit_error(
+                directory,
+                VALIDATION_ERROR_CODES.get(exc.code, "REAUTH_VALIDATION_FAILED"),
+                getattr(exc, "detail", ""),
+            )
+            return False, quota_project
+        except Exception:
+            emit_error(directory, "REAUTH_VALIDATION_FAILED")
+            return False, quota_project
+        quota_project = discovered
+        print(f"DETAIL=quota_project_auto={discovered}", flush=True)
+
+    if expected_email and email != expected_email:
+        emit_error(directory, "REAUTH_ACCOUNT_IDENTITY_MISMATCH")
+        return False, quota_project
+    return session_is_active(directory, identity), quota_project
 
 
 def keyring_matches(auth, credentials):
@@ -321,9 +440,10 @@ def main():
         emit_error(directory, "REAUTH_FAILED")
         return 1
 
-    if not validate_new_credential(
+    validated, effective_project = validate_new_credential(
         directory, directory_identity, credentials, quota_project, expected_email
-    ):
+    )
+    if not validated:
         return 130 if not session_is_active(directory, directory_identity) else 1
 
     try:
@@ -347,10 +467,15 @@ def main():
     try:
         if not session_is_active(directory, directory_identity):
             return 130
-        write_state(directory, "success", {
+        success_payload = {
             "status": "success",
             "completed_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        })
+        }
+        # Only report a project when it differs from the one the panel asked for,
+        # so the panel can store the auto-discovered value on that account.
+        if effective_project and effective_project != quota_project:
+            success_payload["quota_project_id"] = effective_project
+        write_state(directory, "success", success_payload)
     except Exception:
         emit_error(directory, "REAUTH_STATUS_WRITE_FAILED")
         return 1

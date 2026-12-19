@@ -17,9 +17,28 @@ import sys
 from urllib.parse import urlparse
 
 
+# Only these Google reason codes may leave the helper as a diagnostic detail.
+COLAB_DETAIL_REASONS = frozenset({
+    "SERVICE_DISABLED",
+    "PERMISSION_DENIED",
+    "USER_PROJECT_DENIED",
+    "ACCESS_TOKEN_SCOPE_INSUFFICIENT",
+    "QUOTA_EXCEEDED",
+    "RATE_LIMIT_EXCEEDED",
+    "FAILED_PRECONDITION",
+    "INVALID_ARGUMENT",
+    "UNAUTHENTICATED",
+    "FORBIDDEN",
+    "ABUSED",
+    "UNAVAILABLE",
+    "INTERNAL",
+})
+
+
 class LoopbackError(Exception):
-    def __init__(self, code):
+    def __init__(self, code, detail=""):
         self.code = code
+        self.detail = detail
         super().__init__(code)
 
 
@@ -162,9 +181,12 @@ def validate_credentials(
     if not response.ok:
         print(f"DETAIL=colab_http_status={response.status_code}", flush=True)
         reason = colab_error_reason(response)
-        if reason:
+        if reason in COLAB_DETAIL_REASONS:
             print(f"DETAIL=colab_error_reason={reason}", flush=True)
-        raise LoopbackError("COLAB_PERMISSION_DENIED")
+        detail = f"HTTP {response.status_code}"
+        if reason in COLAB_DETAIL_REASONS:
+            detail = f"{detail} {reason}"
+        raise LoopbackError("COLAB_PERMISSION_DENIED", detail)
     try:
         payload = response.json()
     except Exception as exc:

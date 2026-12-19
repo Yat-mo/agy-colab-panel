@@ -2,6 +2,20 @@
 
 All notable changes to `agy-colab-panel` are documented in this file.
 
+## [1.10.1] - 2026-12-19
+
+### Added
+- **按账号自动选择 quota project**：官方 CLI 登录时如果配置里的项目不属于新授权账号（`403 PERMISSION_DENIED`），helper 会用同一个 credential 调 `cloudresourcemanager` 列出该账号可见的 ACTIVE 项目，逐个项目带 `x-goog-user-project` 试打 Colab 只读接口，第一个可用的就自动写入这个账号（存进 `accounts.json`，以后 refresh 都用它），不需要手动填 Project ID。
+- 若所有候选项目都返回 403 且属于 `colaboratory.googleapis.com` 未启用，helper 会在这一个项目上调用一次 `serviceusage ... :enable`，然后最多等 18 秒重试；启用结果会以 `DETAIL=colab_api_enable=<project>` 打印在 Terminal。
+
+### Changed
+- `official-cli-reauth.mjs` 的 success 状态允许可选的 `quota_project_id`（正则校验项目 ID），并把这个值传给 import/refresh，所以每个账号都用自己项目。
+- broker token refresh 优先使用账号自己的 `quota_project_id`，只有缺失时才回退到全局配置（之前永远用全局，换号后第一次 refresh 就会 403）。
+- helper 的错误状态可以带一个受限的 `detail`（只允许 `HTTP 5xx/2xx` + Google reason 白名单，如 `SERVICE_DISABLED`、`PERMISSION_DENIED`），面板错误提示会显示它，便于区分「项目没启用 API」和「项目不属于这个账号」。
+
+### 验证边界
+- 单元测试 151/151；自动发现与自动启用两条分支没有用真实 Google 账号端到端跑过（本机唯一账号的 refresh token 已被 Google 撤销）。
+
 ## [1.10.0] - 2026-12-19
 
 ### Added

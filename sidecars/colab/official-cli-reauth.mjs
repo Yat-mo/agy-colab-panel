@@ -287,12 +287,17 @@ function readStateFile(fsImpl, filePath, expectedStatus, platform) {
     : ['completed_at', 'status'];
   const allowedKeys = expectedStatus === 'error'
     ? [...expectedKeys, 'detail'].sort()
-    : expectedKeys;
+    : [...expectedKeys, 'quota_project_id'].sort();
   if (!expectedKeys.every((key) => keys.includes(key)) || keys.some((key) => !allowedKeys.includes(key))) {
     fail(CLI_REAUTH_ERROR_CODES.INVALID_STATE);
   }
   if ('detail' in value &&
       (typeof value.detail !== 'string' || !/^HTTP [1-5][0-9]{2}( [A-Z][A-Z0-9_]{0,63})?$/.test(value.detail))) {
+    fail(CLI_REAUTH_ERROR_CODES.INVALID_STATE);
+  }
+  // The helper may report the per-account project it auto-discovered.
+  if ('quota_project_id' in value &&
+      (typeof value.quota_project_id !== 'string' || !/^[a-z][a-z0-9-]{4,28}[a-z0-9]$/.test(value.quota_project_id))) {
     fail(CLI_REAUTH_ERROR_CODES.INVALID_STATE);
   }
   if (!Number.isFinite(Date.parse(value.completed_at))) fail(CLI_REAUTH_ERROR_CODES.INVALID_STATE);
@@ -607,7 +612,11 @@ export function createOfficialCliReauthManager(options = {}) {
       }
 
       if (!hasSuccess) return;
-      readStateFile(fsImpl, successPath, 'success', platform);
+      const successState = readStateFile(fsImpl, successPath, 'success', platform);
+      // The helper may have auto-picked this account's own quota project.
+      const effectiveProjectId = typeof successState.quota_project_id === 'string' && successState.quota_project_id
+        ? successState.quota_project_id
+        : session.quotaProjectId;
       session.finalizing = true;
       clearInterval(session.pollTimer);
       clearInterval(session.identityTimer);
@@ -620,7 +629,7 @@ export function createOfficialCliReauthManager(options = {}) {
         if (session.newAccount) {
           saved = await importAccount({
             accountStore,
-            quotaProjectId: session.quotaProjectId,
+            quotaProjectId: effectiveProjectId,
             proxyFetch: options.proxyFetch,
             force: true,
           });
@@ -628,7 +637,7 @@ export function createOfficialCliReauthManager(options = {}) {
           saved = await refreshAccount({
             accountStore,
             accountId: session.accountId,
-            quotaProjectId: session.quotaProjectId,
+            quotaProjectId: effectiveProjectId,
             proxyFetch: options.proxyFetch,
             forceRefresh: true,
           });
