@@ -303,6 +303,7 @@ export function buildInjectedScript(origin) {
     loading: false,
     authenticated: false,
     hasClientId: false,
+    officialCliAvailable: false,
     loginState: 'idle',
     authUrl: '',
     cliReauth: { status: 'idle' },
@@ -562,6 +563,7 @@ export function buildInjectedScript(origin) {
       state.authenticated = Boolean(st.authenticated);
       state.hasBalanceScope = Boolean(st.has_balance_scope);
       state.hasClientId = Boolean(st.has_client_id);
+      state.officialCliAvailable = Boolean(st.official_cli_available);
       if (Array.isArray(st.accounts)) state.accounts = st.accounts;
       if (Array.isArray(st.all_runtimes)) state.allRuntimes = st.all_runtimes;
       if (st.active_account !== undefined) state.activeAccount = st.active_account || null;
@@ -866,7 +868,7 @@ export function buildInjectedScript(origin) {
             <span class="cb-acc-trigger-label">\${escapeHtml(activeLabel || '切换账号')}</span>
             <svg viewBox="0 0 24 24" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
           </button>\`
-        : \`<span class="cb-muted">\${state.hasClientId ? '未登录 Colab' : '未配置 OAuth'}</span>\`;
+        : \`<span class="cb-muted">\${state.hasClientId ? '未登录 Colab' : (state.officialCliAvailable ? '可使用官方 CLI 登录' : '未配置 OAuth')}</span>\`;
 
       const menuAccounts = accounts.length > 0
         ? accounts
@@ -1321,12 +1323,20 @@ export function buildInjectedScript(origin) {
           void syncAll({ refreshOverview: false, silent: true });
         });
     } else if (action === 'login') {
+      const cliNew = !state.hasClientId && state.officialCliAvailable;
+      if (cliNew && !window.confirm('新 CLI 登录会覆盖官方 CLI 的全域 credential，其他 broker 账号将无法同时自动续期；同邮箱的其他登录方式也会被替换。是否继续？')) {
+        state.loginState = 'idle';
+        render();
+        return;
+      }
       state.error = '';
       state.loginState = 'pending';
       render();
       callHost('auth.login', {
         account_id: state.activeAccount?.id || '',
         login_hint: state.activeAccount?.email || '',
+        oauth_mode: cliNew ? 'cli-new' : 'auto',
+        ...(cliNew ? { confirm_replace_cli: true } : {}),
       })
         .then((res) => {
           if (res.ok === false) throw new Error(res.error || '登录失败');
@@ -1438,6 +1448,7 @@ export function buildInjectedScript(origin) {
     if (typeof snap.authenticated === 'boolean') state.authenticated = snap.authenticated;
     if (typeof snap.has_balance_scope === 'boolean') state.hasBalanceScope = snap.has_balance_scope;
     if (typeof snap.has_client_id === 'boolean') state.hasClientId = snap.has_client_id;
+    if (typeof snap.official_cli_available === 'boolean') state.officialCliAvailable = snap.official_cli_available;
     if (Array.isArray(snap.accounts)) state.accounts = snap.accounts;
     if (Array.isArray(snap.all_runtimes)) state.allRuntimes = snap.all_runtimes;
     if (snap.active_account !== undefined) state.activeAccount = snap.active_account || null;

@@ -1470,6 +1470,7 @@
         <div class="seg-tabs" role="tablist">
           <button type="button" class="seg-tab active" id="oauthModeCustomTab" data-oauth-mode="custom">独立 client_secret.json</button>
           <button type="button" class="seg-tab" id="oauthModeSharedTab" data-oauth-mode="shared">复用默认 OAuth</button>
+          <button type="button" class="seg-tab" id="oauthModeCliTab" data-oauth-mode="cli-new">官方 CLI 登录</button>
         </div>
 
         <div class="banner err" id="addAccountError" hidden></div>
@@ -1764,6 +1765,7 @@
         closeAddAccountBtn: document.getElementById('closeAddAccountBtn'),
         oauthModeCustomTab: document.getElementById('oauthModeCustomTab'),
         oauthModeSharedTab: document.getElementById('oauthModeSharedTab'),
+        oauthModeCliTab: document.getElementById('oauthModeCliTab'),
         addAccountError: document.getElementById('addAccountError'),
         addAccountLabelInput: document.getElementById('addAccountLabelInput'),
         addAccountCustomFields: document.getElementById('addAccountCustomFields'),
@@ -1819,6 +1821,7 @@
         failCount: 0,
         authenticated: false,
         hasClientId: false,
+        officialCliAvailable: false,
         clientIdPreview: '',
         quotaProjectId: '',
         loginState: 'idle',
@@ -2160,7 +2163,9 @@
           el.statusDot.className = 'status-dot';
           el.statusLabel.textContent = state.hasClientId
             ? '未登录'
-            : (activeAccountIsCliBroker() ? '需通过官方 CLI 重新授权' : '待配置 OAuth');
+            : (activeAccountIsCliBroker()
+              ? '需通过官方 CLI 重新授权'
+              : (state.officialCliAvailable ? '可使用官方 CLI 登录' : '待配置 OAuth'));
         }
 
         el.refreshBtn.disabled = Boolean(state.loading || !state.authenticated);
@@ -2232,6 +2237,8 @@
         // Broker 账号必须走官方 CLI；其他账号保留原有 OAuth 模式选择。
         if (targetAcc?.official_cli_broker) {
           state.addAccountMode = 'cli';
+        } else if (!state.hasClientId && state.officialCliAvailable) {
+          state.addAccountMode = 'cli-new';
         } else if (!state.hasClientId) {
           state.addAccountMode = 'custom';
         } else if (targetAcc) {
@@ -2262,18 +2269,28 @@
           : '添加 Google 账号';
 
         const canUseShared = Boolean(state.hasClientId);
+        const canUseCliNew = Boolean(state.officialCliAvailable && !target);
         if (!canUseShared && state.addAccountMode === 'shared') {
+          state.addAccountMode = 'custom';
+        }
+        if (state.addAccountMode === 'cli-new' && !canUseCliNew) {
           state.addAccountMode = 'custom';
         }
         el.oauthModeCustomTab.classList.toggle('active', state.addAccountMode === 'custom');
         el.oauthModeSharedTab.classList.toggle('active', state.addAccountMode === 'shared');
+        el.oauthModeCliTab.classList.toggle('active', state.addAccountMode === 'cli-new');
         el.oauthModeSharedTab.disabled = !canUseShared;
+        el.oauthModeCliTab.hidden = !canUseCliNew;
+        el.oauthModeCliTab.disabled = !canUseCliNew;
 
         const isCustom = state.addAccountMode === 'custom';
         el.addAccountCustomFields.hidden = !isCustom || Boolean(target?.official_cli_broker);
         el.addAccountSharedHint.hidden = isCustom && !target?.official_cli_broker;
 
-        if (target?.official_cli_broker) {
+        if (state.addAccountMode === 'cli-new') {
+          el.addAccountSharedHint.hidden = false;
+          el.addAccountSharedHint.textContent = '将在 macOS Terminal 运行官方 google-colab-cli remote flow。新登录会覆盖官方 CLI 的全域 credential，其他 broker 账号将无法同时自动续期；同邮箱的其他登录方式也会被替换。授权码只在 Terminal 输入，成功后面板再读取、验证并导入账号。';
+        } else if (target?.official_cli_broker) {
           el.addAccountSharedHint.hidden = false;
         } else if (!isCustom) {
           el.addAccountSharedHint.textContent = target
@@ -2295,10 +2312,13 @@
 
         el.addAccountError.hidden = !state.addAccountError;
         if (state.addAccountError) el.addAccountError.textContent = state.addAccountError;
-        el.submitAddAccountBtn.disabled = state.loginState === 'pending';
+        el.submitAddAccountBtn.disabled = state.loginState === 'pending' ||
+          (state.addAccountMode === 'cli-new' && !state.officialCliAvailable);
         el.submitAddAccountBtn.textContent = state.loginState === 'pending'
           ? (isCliReauthPending() ? '请在 Terminal 授权...' : '等待浏览器授权...')
-          : (target?.official_cli_broker ? '打开 Terminal 重新授权' : '开始浏览器授权');
+          : (state.addAccountMode === 'cli-new'
+            ? '打开 Terminal 并登录'
+            : (target?.official_cli_broker ? '打开 Terminal 重新授权' : '开始浏览器授权'));
       }
 
       function renderAccountsCards() {
@@ -2509,12 +2529,18 @@
         if (!hasAccounts && !state.authenticated && state.connected && !state.addAccountOpen) {
           el.guestDesc.textContent = state.hasClientId
             ? '默认 OAuth 凭证已就绪，登录 Google 账号或导入独立 client_secret.json 即可连接 Colab。'
-            : '尚未配置 OAuth 凭证，点击下方按钮导入桌面端 client_secret.json 并登录。';
-          el.loginBtn.hidden = !state.hasClientId;
-          el.loginBtn.disabled = !state.hasClientId || state.loginState === 'pending';
-          el.loginBtn.textContent = state.loginState === 'pending' ? '等待浏览器授权...' : '使用默认 OAuth 登录';
+            : (state.officialCliAvailable
+              ? '可使用官方 CLI 登录，或改用 client_secret.json／默认 OAuth。官方 CLI 的全域 credential 每次只保留一份。'
+              : '尚未配置 OAuth 凭证，点击下方按钮导入桌面端 client_secret.json 并登录。');
+          el.loginBtn.hidden = !state.hasClientId && !state.officialCliAvailable;
+          el.loginBtn.disabled = (!state.hasClientId && !state.officialCliAvailable) || state.loginState === 'pending';
+          el.loginBtn.textContent = state.loginState === 'pending'
+            ? (isCliReauthPending() ? '请在 Terminal 授权...' : '等待浏览器授权...')
+            : (state.hasClientId ? '使用默认 OAuth 登录' : '使用官方 CLI 登录');
           el.guestConfigBtn.hidden = false;
-          el.guestConfigBtn.textContent = state.hasClientId ? '使用独立 client_secret.json 添加账号' : '导入 client_secret.json 并登录';
+          el.guestConfigBtn.textContent = state.hasClientId
+            ? '使用独立 client_secret.json 添加账号'
+            : (state.officialCliAvailable ? '改用 client_secret.json' : '导入 client_secret.json 并登录');
           el.authUrlRow.hidden = !(state.loginState === 'pending' && state.authUrl);
         }
 
@@ -3084,6 +3110,7 @@
         try {
           const info = await callApi('/api/panel/status');
           state.version = info.version || state.version;
+          if (typeof info.official_cli_available === 'boolean') state.officialCliAvailable = info.official_cli_available;
           if (info.releasesUrl) state.releasesUrl = info.releasesUrl;
           if (info.overviewEmbed) state.overviewEmbed = info.overviewEmbed;
           if (info.proxy) state.proxy = info.proxy;
@@ -3116,6 +3143,7 @@
         if (typeof snap.authenticated === 'boolean') state.authenticated = snap.authenticated;
         if (typeof snap.has_balance_scope === 'boolean') state.hasBalanceScope = snap.has_balance_scope;
         if (typeof snap.has_client_id === 'boolean') state.hasClientId = snap.has_client_id;
+        if (typeof snap.official_cli_available === 'boolean') state.officialCliAvailable = snap.official_cli_available;
         if (typeof snap.client_id_preview === 'string') state.clientIdPreview = snap.client_id_preview;
         if (typeof snap.quota_project_id === 'string') state.quotaProjectId = snap.quota_project_id;
         if (Array.isArray(snap.accounts)) state.accounts = snap.accounts;
@@ -3199,6 +3227,7 @@
           state.authenticated = Boolean(st.authenticated);
           state.hasBalanceScope = Boolean(st.has_balance_scope);
           state.hasClientId = Boolean(st.has_client_id);
+          state.officialCliAvailable = Boolean(st.official_cli_available);
           state.clientIdPreview = st.client_id_preview || '';
           state.quotaProjectId = st.quota_project_id || '';
           if (Array.isArray(st.accounts)) state.accounts = st.accounts;
@@ -3298,13 +3327,27 @@
       }
 
       async function triggerLogin(opts = {}) {
+        const mode = opts.oauth_mode || ((!state.hasClientId && state.officialCliAvailable) ? 'cli-new' : 'auto');
+        const payload = { ...opts, oauth_mode: mode };
+        if (mode === 'cli-new' && opts.confirm_replace_cli !== true) {
+          const confirmed = window.confirm('新 CLI 登录会覆盖官方 CLI 的全域 credential，其他 broker 账号将无法同时自动续期；同邮箱的其他登录方式也会被替换。是否继续？');
+          if (!confirmed) {
+            state.loginState = 'idle';
+            state.error = '';
+            renderTopbar();
+            renderHeroAndSwitches();
+            renderSettings();
+            return;
+          }
+          payload.confirm_replace_cli = true;
+        }
         state.error = '';
         state.loginState = 'pending';
         renderTopbar();
         renderHeroAndSwitches();
         renderSettings();
         try {
-          const res = await callApi('/api/auth/login', opts);
+          const res = await callApi('/api/auth/login', payload);
           if (res.ok === false) throw new Error(res.error || '登录失败');
           if (res.status === 'cancelled') {
             state.loginState = 'idle';
@@ -3627,6 +3670,13 @@
         renderAddAccountDrawer();
       });
 
+      el.oauthModeCliTab.addEventListener('click', () => {
+        if (!state.officialCliAvailable || state.addAccountTarget) return;
+        state.addAccountMode = 'cli-new';
+        state.addAccountError = '';
+        renderAddAccountDrawer();
+      });
+
       el.pickAccountSecretBtn.addEventListener('click', () => {
         el.addAccountSecretFile.value = '';
         el.addAccountSecretFile.click();
@@ -3676,6 +3726,20 @@
           ...(mode === 'custom' && rawJson ? { raw_secret_json: rawJson } : {}),
           ...(quotaProj ? { quota_project_id: quotaProj } : {}),
         };
+        if (mode === 'cli-new') {
+          if (!state.officialCliAvailable) {
+            state.addAccountError = '当前环境不支持官方 CLI Terminal 登录。';
+            renderAddAccountDrawer();
+            return;
+          }
+          const confirmed = window.confirm('新 CLI 登录会覆盖官方 CLI 的全域 credential，其他 broker 账号将无法同时自动续期；同邮箱的其他登录方式也会被替换。是否继续？');
+          if (!confirmed) {
+            state.addAccountError = '已取消，未覆盖任何 credential。';
+            renderAddAccountDrawer();
+            return;
+          }
+          payload.confirm_replace_cli = true;
+        }
         if (mode === 'custom' && !rawJson && target?.has_custom_oauth) {
           payload.oauth_mode = 'auto';
         }

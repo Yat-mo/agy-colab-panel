@@ -2,6 +2,28 @@
 
 All notable changes to `agy-colab-panel` are documented in this file.
 
+## [1.9.0] - 2026-12-19
+
+### Added
+- guest／添加账号页新增「官方 CLI 登录」：macOS Terminal 官方 remote flow，明确确认全域 credential 覆盖后，读取 keyring 并通过权威邮箱／Colab 验证导入新账号。
+- 新增 `official_cli_available` 状态，主面板及右侧 Overview 在支持的环境显示 CLI 入口；普通 OAuth 和 `client_secret.json` 保留。
+- early-401 保护：仅官方 CLI broker 的 HTTP 401 可触发强制刷新，每账号最少间隔 5 分钟；刷新后必须读回 keyring。
+
+### Security
+- 新账号模式必须 `confirmReplace=true` 且前端显示覆盖警告；后端要求 `confirm_replace_cli=true`，缺失时不启动 Terminal。
+- `running` 的 `account_id=*` 仅用于新账号模式；import 仍验证 `email_verified=true` 和 Colab 权限，`force=true` 仅在用户明确确认覆盖后使用。
+- 新模式临时阻止所有 broker 后台刷新，成功 outcome 使用 import 返回的已验证账号 ID。
+- 没有新增网页 credential／authorization-code／import HTTP 路由；自然过期、403 和重新授权成功后不额外强制轮换。
+
+### Fixed
+- 修复 broker 在 access token 提前失效但本地仍显示有效时，重复使用同一 token 的问题。
+- 修复新账号 import 成功后 `lastOutcome.accountId` 仍为空的问题。
+- 打包继续排除 `__pycache__`／`.pyc` 及凭据文件。
+
+### 验证边界
+- 全量 CI：146/146 测试通过，覆盖强制刷新参数、读回、失败不输出 token、5 分钟限制、新账号确认与 import、前端入口和无 HTTP credential 路由。
+- 真实 Terminal／Google 授权端到端仍待用户操作，当前已失效的 grant 不会因本次修改自动恢复。
+
 ## [1.8.0] - 2026-12-19
 
 ### Added

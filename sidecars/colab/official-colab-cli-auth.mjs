@@ -40,6 +40,7 @@ export const IMPORT_ERROR_CODES = Object.freeze({
   CREDENTIAL_NOT_FOUND: 'CREDENTIAL_NOT_FOUND',
   INTERACTIVE_AUTH_REQUIRED: 'INTERACTIVE_AUTH_REQUIRED',
   CREDENTIAL_READ_FAILED: 'CREDENTIAL_READ_FAILED',
+  OFFICIAL_REFRESH_FAILED: 'OFFICIAL_REFRESH_FAILED',
   KEYRING_UNAVAILABLE: 'KEYRING_UNAVAILABLE',
   KEYRING_TIMEOUT: 'KEYRING_TIMEOUT',
   USERINFO_FAILED: 'USERINFO_FAILED',
@@ -68,6 +69,7 @@ const IMPORT_ERROR_MESSAGES = Object.freeze({
   CREDENTIAL_NOT_FOUND: '未找到 google-colab-cli OAuth2 token；请先运行 colab usage 完成登录。',
   INTERACTIVE_AUTH_REQUIRED: '官方 CLI 需要重新交互登录；请先在终端运行 colab usage，再重试导入。',
   CREDENTIAL_READ_FAILED: '读取官方 CLI 短期 credential 失败；请检查官方 CLI 版本、Python 和 keyring。',
+  OFFICIAL_REFRESH_FAILED: '官方 CLI 强制刷新失败；refresh grant 可能已失效，需要重新授权。',
   KEYRING_UNAVAILABLE: '无法启动官方 CLI Python；请使用 --python 指定其解释器。',
   KEYRING_TIMEOUT: '读取官方 CLI 钥匙串超时；请解锁钥匙串后重试。',
   USERINFO_FAILED: 'Google userinfo 验证失败，未写入账号；请检查网络和 OAuth2 权限。',
@@ -240,6 +242,17 @@ export function parseOfficialCliAccessTokenOutput(input, { now = Date.now() } = 
   }
 }
 
+export const OFFICIAL_REFRESH_MIN_GAP_MS = 5 * 60_000;
+
+export function shouldForceOfficialRefresh(httpStatus, account) {
+  return Number(httpStatus) === 401 && isOfficialCliBrokerAccount(account);
+}
+
+export function getOfficialRefreshGapMs(requestedGapMs = 0) {
+  const requested = Number(requestedGapMs);
+  return Math.max(Number.isFinite(requested) && requested > 0 ? requested : 0, OFFICIAL_REFRESH_MIN_GAP_MS);
+}
+
 export function requestOfficialCliAccessToken(options = {}) {
   const pythonPath = options.pythonPath || resolveOfficialCliPython({
     env: options.env || process.env,
@@ -252,11 +265,13 @@ export function requestOfficialCliAccessToken(options = {}) {
   const killGraceMs = options.killGraceMs ?? DEFAULT_KILL_GRACE_MS;
   const scriptPath = options.scriptPath || HELPER_SCRIPT_PATH;
   const env = options.env || process.env;
+  const helperArgs = [scriptPath];
+  if (options.forceOfficialRefresh === true) helperArgs.push('--force-refresh');
 
   return new Promise((resolve, reject) => {
     let child;
     try {
-      child = spawnImpl(pythonPath, [scriptPath], {
+      child = spawnImpl(pythonPath, helperArgs, {
         env,
         shell: false,
         stdio: ['ignore', 'pipe', 'pipe'],
@@ -323,6 +338,12 @@ export function requestOfficialCliAccessToken(options = {}) {
         settle(reject, new OfficialCliAuthError(IMPORT_ERROR_CODES.CREDENTIAL_NOT_FOUND));
       } else if (code === 4) {
         settle(reject, new OfficialCliAuthError(IMPORT_ERROR_CODES.INTERACTIVE_AUTH_REQUIRED));
+      } else if (code === 8) {
+        settle(reject, new OfficialCliAuthError(IMPORT_ERROR_CODES.OFFICIAL_REFRESH_FAILED));
+      } else if (code === 9) {
+        settle(reject, new OfficialCliAuthError(IMPORT_ERROR_CODES.NO_REFRESH_TOKEN));
+      } else if (code === 10) {
+        settle(reject, new OfficialCliAuthError(IMPORT_ERROR_CODES.KEYRING_WRITE_FAILED));
       } else if (code !== 0) {
         settle(reject, new OfficialCliAuthError(IMPORT_ERROR_CODES.CREDENTIAL_READ_FAILED));
       } else {
@@ -476,6 +497,7 @@ async function refreshOfficialCliBrokerAccountImpl({
   accessTokenReader = requestOfficialCliAccessToken,
   readerOptions = {},
   forceRefresh = false,
+  forceOfficialRefresh = false,
   now = Date.now,
   userinfoUrl = GOOGLE_USERINFO_URL,
   colabUrl = `${COLAB_API_BASE}${COLAB_VALIDATION_PATH}`,
@@ -494,7 +516,7 @@ async function refreshOfficialCliBrokerAccountImpl({
     const timestamp = Number.isFinite(nowMs) ? nowMs : Date.now();
     if (!forceRefresh && isAccessTokenUnexpired(latest, timestamp)) return latest;
     const fetch = fetchImpl || proxyFetch;
-    const fresh = await accessTokenReader({ ...readerOptions, now: timestamp });
+    const fresh = await accessTokenReader({ ...readerOptions, now: timestamp, forceOfficialRefresh });
     const email = await fetchAuthoritativeEmail(fresh.access_token, {
       fetchImpl: fetch,
       userinfoUrl,

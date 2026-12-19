@@ -60,6 +60,10 @@ def read_running_state(directory):
     account_id = value.get("account_id")
     if not isinstance(account_id, str):
         raise ValueError("invalid running state")
+    if account_id == "*":
+        # New-account flow: identity is established by the subsequent verified
+        # userinfo import, not by a pre-existing panel account.
+        return ""
     expected_email = account_id.strip().lower()
     if expected_email != account_id or not EMAIL_PATTERN.fullmatch(expected_email):
         raise ValueError("invalid running state")
@@ -156,7 +160,7 @@ def validate_new_credential(directory, identity, credentials, quota_project, exp
             userinfo_url=USERINFO_URL,
             colab_url=COLAB_URL,
         )
-        if validated_email != expected_email:
+        if expected_email and validated_email != expected_email:
             emit_error(directory, "REAUTH_ACCOUNT_IDENTITY_MISMATCH")
             return False
     except LoopbackError as exc:

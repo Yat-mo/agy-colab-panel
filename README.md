@@ -2,7 +2,7 @@
 
 基于 Antigravity 2.0 官方 UI Extension（Sidecar）规范编写。插件主体零 `npm install` 依赖，直接复用 Antigravity 内置 Node.js 与 `sidecar_sdk`；一条命令 Loopback 登录另需官方 `google-colab-cli`／Python 环境。默认支持在**原生插件窗口**完整使用（无需 `DevToolsActivePort`），同时提供**一键「概览嵌入」开关**、**免 TUN 独立代理（含外部智能退让）**、**4 分钟独立后台保活**、**内置 AI MCP 抢算力接管**以及**一键热更新**。
 
-当前增强版为 **v1.8.0**，位于 `main` 分支。新增官方 CLI broker 账号的面板「重新授权」直接启动官方 CLI remote flow（macOS Terminal），并保留一条命令 Loopback 登录、Token Broker 自动续期、quota project 持久化及重定向防泄漏。已通过 **136 项完整合成回归**及 dry-run 打包；既有 Loopback／导入／broker 的真实 Google 验证保留，v1.8.0 的 Terminal 按钮端到端需在安装后另行验证。
+当前增强版为 **v1.9.0**，位于 `main` 分支。新增 guest／添加账号页的「官方 CLI 登录」入口、全域 credential 覆盖确认，以及有 5 分钟速率限制的 early-401 强制刷新保护；同时保留 broker 账号 Terminal 重登、一条命令 Loopback 登录、Token Broker 自动续期、quota project 持久化及重定向防泄漏。已通过 **146 项完整合成回归**及 dry-run 打包；真实 Terminal／Google 授权端到端仍待用户操作验证。
 
 ![Colab 算力面板界面预览](assets/preview.png)
 
@@ -48,7 +48,7 @@
 
 ## 安装方式
 
-### 方式一：下载 main 分支压缩包（推荐体验 v1.8.0）
+### 方式一：下载 main 分支压缩包（推荐体验 v1.9.0）
 下载 [main 分支 ZIP](https://github.com/Yat-mo/agy-colab-panel/archive/refs/heads/main.zip)，解压后将解压出的文件夹重命名为 `agy-colab-panel`，再复制到：
 - macOS／Linux：`~/.gemini/config/plugins/agy-colab-panel`
 - Windows：`%USERPROFILE%\.gemini\config\plugins\agy-colab-panel`
@@ -64,7 +64,7 @@ Windows PowerShell：
 git clone --branch main https://github.com/Yat-mo/agy-colab-panel.git "$env:USERPROFILE\.gemini\config\plugins\agy-colab-panel"
 ```
 
-> 上游 `cyscjl/agy-colab-panel` 的 `main` 分支和 Release 可能仍是旧版。使用 Loopback 登录、Token Broker、面板 CLI 重新授权等增强功能前，请确认 `plugin.json` 中的版本为 **1.8.0**。
+> 上游 `cyscjl/agy-colab-panel` 的 `main` 分支和 Release 可能仍是旧版。使用 Loopback 登录、Token Broker、guest CLI 登录、面板 CLI 重新授权等增强功能前，请确认 `plugin.json` 中的版本为 **1.9.0**。
 
 ## 启用与打开
 1. **重启 Antigravity**，让客户端扫描新插件目录与内置 MCP 服务。
@@ -154,6 +154,25 @@ node colab-login.mjs \
 
 **使用限制：** 官方 CLI 自身的独立命令不会遵守面板的 broker 锁。不要让直接的 `colab` 登录／刷新命令与面板 broker 同时操作同一把钥匙串，每次只允许一个认证写入方，避免官方 keyring 的读取—刷新—写回发生竞态。
 
+### Guest／添加账号「官方 CLI 登录」（v1.9.0，macOS）
+
+在没有账号的 guest 页或「+ 添加账号」抽屉中，可选择「官方 CLI 登录」。该入口会打开 macOS Terminal 的官方 remote flow，授权码只在 Terminal 输入；成功写入 keyring 并读回后，面板再通过现有 import 流程验证权威邮箱和 Colab 权限，最后导入新账号。**没有新增网页 credential／authorization-code／import HTTP 路由。**
+
+- 新登录会**覆盖官方 CLI 的全域 credential**。其他 broker 账号无法同时自动续期，同邮箱的其他登录方式也会被替换；前端必须显示警告并经用户确认，后端也要求 `confirm_replace_cli=true`，缺失时 fail closed。
+- 新账号模式的 `running` 状态使用 `account_id=*`，不预绑定邮箱；但 import 仍必须取得 `email_verified=true` 的权威邮箱，并通过 Colab 只读验证，不能凭浏览器自报账号导入。
+- 新模式会临时阻止所有 broker 后台刷新，避免新旧 credential 写入竞态；成功 outcome 使用 import 返回的已验证账号 ID。
+- ordinary `panel-oauth` 和 `client_secret.json` 仍可选择，适合需要真正多账号并存的场景。当前 CLI 全域 credential 每次只保留一份，不适合当作多 broker 账号方案。
+
+### Early-401 刷新保护（v1.9.0）
+
+官方 Python 的 `get_credentials()` 在本地仍显示 `valid=true` 时会直接返回原 token，导致 Google 已拒绝的 access token 被反复使用。v1.9.0 增加独立的 `forceOfficialRefresh` 路径：
+
+- 仅在 **HTTP 401 且账号为官方 CLI broker** 时启用；403 不触发强制轮换。
+- 每账号最少间隔 **5 分钟**才允许一次强制刷新，避免轮换风暴。
+- 强制刷新成功后必须读回 keyring 并比较 access／refresh credential，失败不输出 token。
+- 自然过期、普通 panel OAuth，以及**刚重新授权成功后的 import／broker 更新不额外强制轮换**。
+- 当前已经返回 `invalid_grant` 的 grant 仍必须重新授权；此保护不能 revival 已失效的 grant，也不能保证 Google 日后不再撤销。
+
 ### 面板「重新授权」使用官方 CLI（v1.8.0，macOS）
 
 对 `google-colab-cli-broker` 账号，主面板、账号管理及右侧 Overview 的「重新授权」会启动本机 **macOS Terminal**，运行官方 `google-colab-cli` 的 `_run_remote_flow`。请在 Terminal 打开 Google 授权链接，并把授权码**只贴回该 Terminal**；面板不需要也不会读取授权码，也不再要求 `client_secret.json`。
@@ -193,6 +212,10 @@ node colab-login.mjs \
 ## 更新日志
 
 完整版本记录见 [CHANGELOG.md](CHANGELOG.md)。
+
+### v1.9.0
+- **guest／添加账号新增「官方 CLI 登录」**：Terminal 官方 remote flow，覆盖确认后读取 keyring 并验证导入；不新增 HTTP credential/import 路由。
+- **early-401 强制刷新保护**：仅 broker 401 且每 5 分钟最多一次，强制刷新后读回 keyring；重新授权成功后不额外轮换。
 
 ### v1.8.0
 - **官方 CLI broker 账号面板重新授权改用官方 CLI remote flow**：macOS Terminal 输入授权码，新 credential 预验证通过后才写 keyring，面板再经现有 broker 读取和更新；不新增 HTTP credential/import 路由。

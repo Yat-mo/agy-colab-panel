@@ -18,7 +18,11 @@ import {
   writeJsonSafe,
 } from './accounts.mjs';
 import { resolvePanelDataDir } from './data-dir.mjs';
-import { refreshOfficialCliBrokerAccount } from './official-colab-cli-auth.mjs';
+import {
+  getOfficialRefreshGapMs,
+  refreshOfficialCliBrokerAccount,
+  shouldForceOfficialRefresh,
+} from './official-colab-cli-auth.mjs';
 import {
   OfficialCliReauthError,
   OFFICIAL_CLI_REAUTH_FLOW,
@@ -286,7 +290,8 @@ const cliReauth = createOfficialCliReauthManager({
   proxyFetch,
   onEvent: (outcome) => {
     const active = getActiveAccount();
-    if (!active || active.id !== outcome.accountId) {
+    const isNewAccountFlow = !outcome.accountId;
+    if (!isNewAccountFlow && (!active || active.id !== outcome.accountId)) {
       notifyStateChanged();
       return;
     }
@@ -310,6 +315,12 @@ const cliReauth = createOfficialCliReauthManager({
 
 function getCliReauthPayload() {
   return cliReauth.status();
+}
+
+function isOfficialCliLoginAvailable() {
+  return process.platform === 'darwin' &&
+    typeof process.env.ANTIGRAVITY_SIDECAR_UI_TOKEN === 'string' &&
+    Boolean(process.env.ANTIGRAVITY_SIDECAR_UI_TOKEN.trim());
 }
 
 function applyCliReauthToLoginState(payload) {
@@ -698,7 +709,7 @@ async function getValidAccessToken(accountHintOrOpts = null, maybeOpts = {}) {
     opts = accountHintOrOpts;
     accountHint = opts.accountId || opts.account || null;
   }
-  const { forceRefresh = false, minRefreshGapMs = 10_000 } = opts || {};
+  const { forceRefresh = false, forceOfficialRefresh = false, minRefreshGapMs = 10_000 } = opts || {};
 
   const token = resolveAccount(accountHint);
   if (!token || (!token.access_token && !token.refresh_token && !isOfficialCliBrokerAccount(token))) return null;
@@ -710,7 +721,10 @@ async function getValidAccessToken(accountHintOrOpts = null, maybeOpts = {}) {
     return token.access_token;
   }
 
-  if (forceRefresh && notExpired && Date.now() - rt.lastForcedRefreshAt < minRefreshGapMs) {
+  const refreshGapMs = forceOfficialRefresh && isOfficialCliBrokerAccount(token)
+    ? getOfficialRefreshGapMs(minRefreshGapMs)
+    : minRefreshGapMs;
+  if (forceRefresh && notExpired && Date.now() - rt.lastForcedRefreshAt < refreshGapMs) {
     return token.access_token;
   }
 
@@ -725,6 +739,7 @@ async function getValidAccessToken(accountHintOrOpts = null, maybeOpts = {}) {
             quotaProjectId: loadConfig().quota_project_id,
             proxyFetch,
             forceRefresh,
+            forceOfficialRefresh,
             now: Date.now(),
           });
           rt.lastPermOrAuthError = false;
@@ -850,7 +865,12 @@ async function colabRequest(method, apiPath, body = null, { allowRefreshRetry = 
   });
 
   if ((res.status === 401 || res.status === 403) && allowRefreshRetry) {
-    const refreshedToken = await getValidAccessToken(acc.id, { forceRefresh: true, minRefreshGapMs: 4000 });
+    const forceOfficialRefresh = shouldForceOfficialRefresh(res.status, acc);
+    const refreshedToken = await getValidAccessToken(acc.id, {
+      forceRefresh: true,
+      forceOfficialRefresh,
+      minRefreshGapMs: forceOfficialRefresh ? getOfficialRefreshGapMs(4000) : 4000,
+    });
     if (refreshedToken && refreshedToken !== accessToken) {
       return await colabRequest(method, apiPath, body, { allowRefreshRetry: false, accountId: acc.id });
     }
@@ -1633,6 +1653,7 @@ function buildSyncSnapshot() {
     login_error: authState.error,
     auth_url: authState.status === 'pending' ? authState.authUrl : '',
     cli_reauth: cliReauthState,
+    official_cli_available: isOfficialCliLoginAvailable(),
     keep_alive_enabled: keepAliveEnabled,
     keep_alive_stats: keepAliveStats,
     overview: rt?.lastOverviewSnapshot || null,
@@ -1673,6 +1694,7 @@ async function getStatusPayload() {
     login_error: authState.error,
     auth_url: authState.status === 'pending' ? authState.authUrl : '',
     cli_reauth: cliReauthState,
+    official_cli_available: isOfficialCliLoginAvailable(),
     keep_alive_enabled: keepAliveEnabled,
     keep_alive_stats: keepAliveStats,
     ui_prefs: uiPrefs,
@@ -2001,6 +2023,24 @@ const apiHandlers = {
   async 'auth.login'(data = {}) {
     let target = null;
     try {
+      if (String(data?.oauth_mode || '').trim().toLowerCase() === 'cli-new') {
+        if (data?.confirm_replace_cli !== true) {
+          return { ok: false, code: 'CONFIRM_REQUIRED', error: '新 CLI 登录会覆盖全域 credential，必须先明确确认。' };
+        }
+        const started = cliReauth.start({
+          newAccount: true,
+          confirmReplace: true,
+          quotaProjectId: typeof data?.quota_project_id === 'string' ? data.quota_project_id : '',
+        });
+        applyCliReauthToLoginState({ cli_reauth: started });
+        notifyStateChanged();
+        return {
+          ok: true,
+          status: 'pending',
+          flow: OFFICIAL_CLI_REAUTH_FLOW,
+          cli_reauth: started,
+        };
+      }
       target = data?.account_id || data?.account
         ? resolveAccount(data.account_id || data.account)
         : getActiveAccount();
@@ -2068,7 +2108,7 @@ const apiHandlers = {
       return { ok: true, status: 'pending', auth_url: authUrl };
     } catch (err) {
       if (err instanceof OfficialCliReauthError) {
-        if (target && getActiveAccount()?.id === target.id) {
+        if ((target && getActiveAccount()?.id === target.id) || String(data?.oauth_mode || '').trim().toLowerCase() === 'cli-new') {
           authState.status = 'error';
           authState.error = err.message;
           authState.authUrl = '';
@@ -2592,6 +2632,7 @@ app.api('/api/panel/status', async () => {
       toolsCount: 8,
     },
     authenticated: Boolean(auth.authenticated),
+    official_cli_available: isOfficialCliLoginAvailable(),
   };
 });
 

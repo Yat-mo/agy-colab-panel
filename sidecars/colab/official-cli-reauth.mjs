@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { isOfficialCliBrokerAccount, writeJsonSafe } from './accounts.mjs';
 import {
   OfficialCliAuthError,
+  importOfficialCliAccessTokenAccount,
   refreshOfficialCliBrokerAccount,
   resolveOfficialCliPython,
 } from './official-colab-cli-auth.mjs';
@@ -48,6 +49,7 @@ export const CLI_REAUTH_ERROR_CODES = Object.freeze({
   UNSUPPORTED_PLATFORM: 'UNSUPPORTED_PLATFORM',
   ACCOUNT_NOT_FOUND: 'ACCOUNT_NOT_FOUND',
   ACCOUNT_NOT_OFFICIAL_CLI: 'ACCOUNT_NOT_OFFICIAL_CLI',
+  CONFIRM_REQUIRED: 'CONFIRM_REQUIRED',
   ALREADY_RUNNING: 'ALREADY_RUNNING',
   STATE_FAILED: 'STATE_FAILED',
   QUOTA_PROJECT_REQUIRED: 'QUOTA_PROJECT_REQUIRED',
@@ -66,6 +68,7 @@ const ERROR_MESSAGES = Object.freeze({
   UNSUPPORTED_PLATFORM: '官方 CLI Terminal 重新授权仅支持 macOS，当前平台未启动任何流程。',
   ACCOUNT_NOT_FOUND: '未找到要重新授权的账号，未启动官方 CLI。',
   ACCOUNT_NOT_OFFICIAL_CLI: '只有官方 CLI broker 账号能使用终端重新授权；普通面板 OAuth 保持原流程。',
+  CONFIRM_REQUIRED: '新 CLI 登录会覆盖全域 credential，必须先明确确认，才允许启动。',
   ALREADY_RUNNING: '已有一个官方 CLI 重新授权正在运行，请先完成或取消它。',
   STATE_FAILED: '无法创建本次重新授权的私有状态目录，未启动官方 CLI。',
   QUOTA_PROJECT_REQUIRED: '缺少 quota project，未启动官方 CLI；请先在面板保存有效的 Google Cloud project ID。',
@@ -297,6 +300,7 @@ export function createOfficialCliReauthManager(options = {}) {
   const pollIntervalMs = options.pollIntervalMs ?? DEFAULT_CLI_REAUTH_POLL_MS;
   const cancelGraceMs = options.cancelGraceMs ?? DEFAULT_CLI_REAUTH_CANCEL_GRACE_MS;
   const refreshAccount = options.refreshAccount || refreshOfficialCliBrokerAccount;
+  const importAccount = options.importAccount || importOfficialCliAccessTokenAccount;
   const onEvent = typeof options.onEvent === 'function' ? options.onEvent : () => {};
   const helperScriptPath = options.helperScriptPath || HELPER_SCRIPT_PATH;
   const osascriptPath = options.osascriptPath || '/usr/bin/osascript';
@@ -462,7 +466,7 @@ export function createOfficialCliReauthManager(options = {}) {
       ...(outcome.error ? { error: outcome.error } : {}),
       ...(outcome.causeCode ? { causeCode: outcome.causeCode } : {}),
       sessionId: session.id,
-      accountId: session.accountId,
+      accountId: outcome.accountId ?? session.accountId,
       completedAt: outcome.completedAt,
     };
     session.resolveCompletion(outcome);
@@ -516,14 +520,26 @@ export function createOfficialCliReauthManager(options = {}) {
       session.pollTimer = null;
       session.timeoutTimer = null;
       try {
-        await refreshAccount({
-          accountStore,
-          accountId: session.accountId,
-          quotaProjectId: session.quotaProjectId,
-          proxyFetch: options.proxyFetch,
-          forceRefresh: true,
-        });
-        finalize(session, safeOutcome(session, 'success', 'SUCCESS'));
+        let saved;
+        if (session.newAccount) {
+          saved = await importAccount({
+            accountStore,
+            quotaProjectId: session.quotaProjectId,
+            proxyFetch: options.proxyFetch,
+            force: true,
+          });
+        } else {
+          saved = await refreshAccount({
+            accountStore,
+            accountId: session.accountId,
+            quotaProjectId: session.quotaProjectId,
+            proxyFetch: options.proxyFetch,
+            forceRefresh: true,
+          });
+        }
+        const outcome = safeOutcome(session, 'success', 'SUCCESS');
+        if (session.newAccount && saved?.id) outcome.accountId = saved.id;
+        finalize(session, outcome);
       } catch (error) {
         const safe = error instanceof OfficialCliAuthError
           ? new OfficialCliReauthError(CLI_REAUTH_ERROR_CODES.PANEL_REFRESH_FAILED, { causeCode: error.code })
@@ -617,29 +633,33 @@ export function createOfficialCliReauthManager(options = {}) {
     return cancellationResult(session, outcome);
   }
 
-  function start({ accountId } = {}) {
+  function start({ accountId, newAccount = false, confirmReplace = false, quotaProjectId: quotaProjectOverride = '' } = {}) {
     if (platform !== 'darwin') fail(CLI_REAUTH_ERROR_CODES.UNSUPPORTED_PLATFORM);
     if (typeof env.ANTIGRAVITY_SIDECAR_UI_TOKEN !== 'string' || !env.ANTIGRAVITY_SIDECAR_UI_TOKEN.trim()) {
       fail(CLI_REAUTH_ERROR_CODES.UI_TOKEN_REQUIRED);
     }
     if (closed) fail(CLI_REAUTH_ERROR_CODES.REAUTH_FAILED);
     if (active) fail(CLI_REAUTH_ERROR_CODES.ALREADY_RUNNING);
+    if (newAccount && confirmReplace !== true) fail(CLI_REAUTH_ERROR_CODES.CONFIRM_REQUIRED);
     const id = String(accountId || '').trim();
-    if (!id || !accountStore || typeof accountStore.resolveAccount !== 'function') {
-      fail(CLI_REAUTH_ERROR_CODES.ACCOUNT_NOT_FOUND);
+    let account = null;
+    if (!newAccount) {
+      if (!id || !accountStore || typeof accountStore.resolveAccount !== 'function') {
+        fail(CLI_REAUTH_ERROR_CODES.ACCOUNT_NOT_FOUND);
+      }
+      account = accountStore.resolveAccount(id);
+      if (!account) fail(CLI_REAUTH_ERROR_CODES.ACCOUNT_NOT_FOUND);
+      if (!isOfficialCliBrokerAccount(account)) fail(CLI_REAUTH_ERROR_CODES.ACCOUNT_NOT_OFFICIAL_CLI);
     }
-    const account = accountStore.resolveAccount(id);
-    if (!account) fail(CLI_REAUTH_ERROR_CODES.ACCOUNT_NOT_FOUND);
-    if (!isOfficialCliBrokerAccount(account)) fail(CLI_REAUTH_ERROR_CODES.ACCOUNT_NOT_OFFICIAL_CLI);
     let quotaProjectValue;
     try {
-      quotaProjectValue = typeof options.quotaProjectId === 'function'
+      quotaProjectValue = quotaProjectOverride || (typeof options.quotaProjectId === 'function'
         ? options.quotaProjectId()
-        : options.quotaProjectId;
+        : options.quotaProjectId);
     } catch {
       fail(CLI_REAUTH_ERROR_CODES.QUOTA_PROJECT_INVALID);
     }
-    const quotaProjectId = String(quotaProjectValue || account.quota_project_id || '').trim();
+    const quotaProjectId = String(quotaProjectValue || account?.quota_project_id || '').trim();
     if (!quotaProjectId) fail(CLI_REAUTH_ERROR_CODES.QUOTA_PROJECT_REQUIRED);
     if (!isValidQuotaProjectId(quotaProjectId)) fail(CLI_REAUTH_ERROR_CODES.QUOTA_PROJECT_INVALID);
     if (!fsImpl.existsSync(helperScriptPath)) fail(CLI_REAUTH_ERROR_CODES.TERMINAL_LAUNCH_FAILED);
@@ -667,7 +687,8 @@ export function createOfficialCliReauthManager(options = {}) {
     const session = {
       id: path.basename(dir),
       dir,
-      accountId: account.id,
+      accountId: newAccount ? '' : account.id,
+      newAccount,
       quotaProjectId,
       startedAt: new Date().toISOString(),
       launcher: null,
@@ -705,7 +726,7 @@ export function createOfficialCliReauthManager(options = {}) {
       writeState(session, CLI_REAUTH_STATE_FILES.running, {
         status: 'running',
         created_at: session.startedAt,
-        account_id: session.accountId,
+        account_id: session.newAccount ? '*' : session.accountId,
       });
     } catch {
       try {
@@ -801,7 +822,7 @@ export function createOfficialCliReauthManager(options = {}) {
   }
 
   function isAccountActive(accountId) {
-    return Boolean(active && active.accountId === String(accountId || '').trim().toLowerCase());
+    return Boolean(active && (!active.accountId || active.accountId === String(accountId || '').trim().toLowerCase()));
   }
 
   function reset() {
