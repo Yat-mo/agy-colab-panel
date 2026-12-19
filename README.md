@@ -1,6 +1,8 @@
 # Colab 算力面板（Antigravity 2.0 原生插件窗口 & 概览面板）
 
-基于 Antigravity 2.0 官方 UI Extension（Sidecar）规范编写，无需 Python、无需 `npm install`，直接复用 Antigravity 内置 Node.js 与 `sidecar_sdk`。默认支持在**原生插件窗口**零依赖完整使用（无需 `DevToolsActivePort`），同时提供**一键「概览嵌入」开关**、**免 TUN 独立代理（含外部智能退让）**、**4 分钟独立后台保活**、**内置 AI MCP 抢算力接管**以及**一键热更新**。
+基于 Antigravity 2.0 官方 UI Extension（Sidecar）规范编写。插件主体零 `npm install` 依赖，直接复用 Antigravity 内置 Node.js 与 `sidecar_sdk`；一条命令 Loopback 登录另需官方 `google-colab-cli`／Python 环境。默认支持在**原生插件窗口**完整使用（无需 `DevToolsActivePort`），同时提供**一键「概览嵌入」开关**、**免 TUN 独立代理（含外部智能退让）**、**4 分钟独立后台保活**、**内置 AI MCP 抢算力接管**以及**一键热更新**。
+
+当前增强版为 **v1.7.1**，位于 `feat/official-cli-auth` 分支，新增一条命令 Loopback 登录（PKCE、state 与 quota project）、官方 CLI Token Broker 自动续期（面板不保存 refresh token）、quota project 持久化及重定向防泄漏。已通过 **90 项测试**，并完成真实 Google 登录、keyring 写入、面板导入、broker 强制续期和重启后 sidecar 认证验证。
 
 ![Colab 算力面板界面预览](assets/preview.png)
 
@@ -46,17 +48,23 @@
 
 ## 安装方式
 
-### 方式一：下载 Release 压缩包（最简单）
-前往 <a href="https://github.com/cyscjl/agy-colab-panel/releases/latest" target="_blank" rel="noopener noreferrer">Releases 页面</a> 下载 `agy-colab-panel.zip`，解压后将里面的 `agy-colab-panel` 文件夹复制到：
-```text
-%USERPROFILE%\.gemini\config\plugins\agy-colab-panel
-```
+### 方式一：下载当前分支压缩包（推荐体验 v1.7.1）
+下载 [feat/official-cli-auth 分支 ZIP](https://github.com/Yat-mo/agy-colab-panel/archive/refs/heads/feat/official-cli-auth.zip)，解压后将解压出的文件夹重命名为 `agy-colab-panel`，再复制到：
+- macOS／Linux：`~/.gemini/config/plugins/agy-colab-panel`
+- Windows：`%USERPROFILE%\.gemini\config\plugins\agy-colab-panel`
 
 ### 方式二：Git 克隆
-在 PowerShell 中执行：
-```powershell
-git clone https://github.com/cyscjl/agy-colab-panel.git "$env:USERPROFILE\.gemini\config\plugins\agy-colab-panel"
+macOS／Linux：
+```bash
+git clone --branch feat/official-cli-auth https://github.com/Yat-mo/agy-colab-panel.git ~/.gemini/config/plugins/agy-colab-panel
 ```
+
+Windows PowerShell：
+```powershell
+git clone --branch feat/official-cli-auth https://github.com/Yat-mo/agy-colab-panel.git "$env:USERPROFILE\.gemini\config\plugins\agy-colab-panel"
+```
+
+> 上游 `cyscjl/agy-colab-panel` 的 `main` 分支和 Release 可能仍是旧版。使用 Loopback 登录、Token Broker 等增强功能前，请确认 `plugin.json` 中的版本为 **1.7.1**。
 
 ## 启用与打开
 1. **重启 Antigravity**，让客户端扫描新插件目录与内置 MCP 服务。
@@ -64,7 +72,9 @@ git clone https://github.com/cyscjl/agy-colab-panel.git "$env:USERPROFILE\.gemin
 3. 在对话窗口右侧栏通过 **+ / ⋮ → Extensions → Colab 算力面板** 直接打开完整插件窗口即可使用。
 4. 如希望同时在对话右侧 **概览** 面板底部常驻显示，打开面板中的 **概览嵌入** 拨动开关（自动配置快捷方式启动参数，重启 Antigravity 后即自动挂载）。
 
-## 首次 OAuth 凭证配置
+## 普通面板 OAuth 凭证配置（可选）
+> 如果使用下方推荐的 `colab-login.mjs` 一条命令登录，可跳过本节的手动 `client_secret.json` 配置，直接准备已启用 Colab API 的 quota project。本节适用于普通面板 OAuth 登录。
+>
 > **说明**：订阅、实例、规格三个接口均属于同一个 **Colab API (`colaboratory.googleapis.com`)**，无需额外开通其他 Google Cloud API；若遇到 `Request had insufficient authentication scopes` 报错，是因为 OAuth 权限范围（Scopes）未添加或网页登录时漏勾了细分权限框，请严格按以下步骤配置：
 
 1. **启用 API**：前往 <a href="https://console.cloud.google.com/" target="_blank" rel="noopener noreferrer">Google Cloud Console</a> 选择或<a href="https://console.cloud.google.com/projectcreate" target="_blank" rel="noopener noreferrer">新建一个项目</a>，直达 <a href="https://console.cloud.google.com/apis/library/colaboratory.googleapis.com" target="_blank" rel="noopener noreferrer"><strong>启用 Colab API（<code>colaboratory.googleapis.com</code>）</strong></a> 页面并点击 **启用（Enable）**（也可在 <a href="https://console.cloud.google.com/apis/library" target="_blank" rel="noopener noreferrer">API 库</a> 中搜索 `colaboratory`）。
@@ -172,6 +182,15 @@ node colab-login.mjs \
 
 完整版本记录见 [CHANGELOG.md](CHANGELOG.md)。
 
+### v1.7.1
+- **补齐 quota project 闭环**：`--quota-project`／`COLAB_QUOTA_PROJECT` 在浏览器或读取 keyring 前验证并持久化项目；Loopback 预验证、导入、broker 续期及统一 proxy 的 Colab 请求携带 `x-goog-user-project`，含项目的请求禁止跨源重定向，修复真实 `403 SERVICE_DISABLED`。
+
+### v1.7.0
+- **一条命令 Loopback 登录并导入**：自动打开浏览器、本机回调自动回收 authorization code，成功后自动导入面板，无需复制粘贴；加入 PKCE、state、实际 granted scopes、userinfo／Colab JSON 验证、超时进程清理及部分成功语义。
+
+### v1.6.0
+- **官方 CLI Token Broker 自动续期**：refresh token 和 client secret 留在官方 CLI，面板只保存短期 access token；加入 broker／账号锁、账号切换保护、旧凭据清理及跨进程并发防护。
+
 ### v1.4.1
 - **实例 CU 费率改为仅展示 Colab 实时准确值**：彻底移除主面板与右侧「概览」面板中不准确的硬编码静态估算价格与美元折算，抢算力规格下拉框不再展示估算价；运行中实例仅在可唯一归属时展示 `/tun/m/ccu-info` 返回的实时精确 `CU/h` 速率，多实例并存或无实时数据时隐藏单台估算值，杜绝价格误导。
 
@@ -192,8 +211,15 @@ node colab-login.mjs \
 %USERPROFILE%\.gemini\antigravity\sidecar_data\agy-colab-panel\colab\logs\sidecar.log
 ```
 
+## 致谢
+- 感谢上游作者 **cyscjl** 及各位贡献者奠定的 Colab 算力面板基础。
+- 感谢 **google-colab-cli**、**google-auth-oauthlib** 等开源项目提供的认证与 OAuth 实现。
+- 感谢所有测试、反馈和改进文档的朋友，也感谢你愿意阅读并安全使用本项目。
+
 ## 协议与链接
 - **开源协议**：<a href="LICENSE" target="_blank" rel="noopener noreferrer">MIT License</a>
+- **当前增强版**：<a href="https://github.com/Yat-mo/agy-colab-panel/tree/feat/official-cli-auth" target="_blank" rel="noopener noreferrer">Yat-mo/agy-colab-panel · feat/official-cli-auth</a>
+- **上游项目**：<a href="https://github.com/cyscjl/agy-colab-panel" target="_blank" rel="noopener noreferrer">cyscjl/agy-colab-panel</a>
 - **友情链接**：
   - <a href="https://github.com/WhiteBr1ck/agy-powertools" target="_blank" rel="noopener noreferrer">Agy Powertools</a> - Antigravity 2.0 本地增强插件（上下文与用量统计、多账号切换、额度估算、免 TUN 代理、第三方模型子代理）
   - <a href="https://linux.do/" target="_blank" rel="noopener noreferrer">LINUX DO</a> - 新的理想型社区
