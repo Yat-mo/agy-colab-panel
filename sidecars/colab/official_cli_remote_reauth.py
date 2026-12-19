@@ -24,6 +24,10 @@ USERINFO_URL = "https://www.googleapis.com/oauth2/v3/userinfo"
 COLAB_URL = "https://colaboratory.googleapis.com/v1beta/subscription"
 QUOTA_PROJECT_PATTERN = re.compile(r"^[a-z][a-z0-9-]{4,28}[a-z0-9]$")
 EMAIL_PATTERN = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
+
+# Windows 没有 POSIX 权限位，chmod 只会切换只读标志；目录/文件私密性改由
+# NTFS ACL（用户临时目录本身）保证，这里跳过 mode 校验而不是让流程直接失败。
+IS_WINDOWS = os.name == "nt"
 VALIDATION_ERROR_CODES = {
     "MISSING_REQUIRED_SCOPE": "REAUTH_MISSING_REQUIRED_SCOPE",
     "NO_REFRESH_TOKEN": "REAUTH_NO_REFRESH_TOKEN",
@@ -40,9 +44,16 @@ def private_directory(path_value):
         info = path.lstat()
     except (OSError, RuntimeError) as exc:
         raise ValueError("invalid state directory") from exc
-    if resolved.parent != temp_root or not resolved.name.startswith(".cli-reauth-"):
+    same_parent = (
+        os.path.normcase(str(resolved.parent)) == os.path.normcase(str(temp_root))
+        if IS_WINDOWS
+        else resolved.parent == temp_root
+    )
+    if not same_parent or not resolved.name.startswith(".cli-reauth-"):
         raise ValueError("invalid state directory")
-    if path.is_symlink() or not stat.S_ISDIR(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o700:
+    if path.is_symlink() or not stat.S_ISDIR(info.st_mode):
+        raise ValueError("invalid state directory")
+    if not IS_WINDOWS and stat.S_IMODE(info.st_mode) != 0o700:
         raise ValueError("invalid state directory")
     return resolved
 
@@ -50,7 +61,9 @@ def private_directory(path_value):
 def read_running_state(directory):
     path = directory / "running"
     info = path.lstat()
-    if not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600 or info.st_size > 4096:
+    if not stat.S_ISREG(info.st_mode) or info.st_size > 4096:
+        raise ValueError("invalid running state")
+    if not IS_WINDOWS and stat.S_IMODE(info.st_mode) != 0o600:
         raise ValueError("invalid running state")
     value = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(value, dict) or set(value) != {"status", "created_at", "account_id"}:
@@ -80,9 +93,9 @@ def write_state(directory, name, value):
             handle.write(payload)
             handle.flush()
             os.fsync(handle.fileno())
-        os.chmod(temporary, 0o600)
+        _chmod_private(temporary)
         os.replace(temporary, directory / name)
-        os.chmod(directory / name, 0o600)
+        _chmod_private(directory / name)
     finally:
         try:
             temporary.unlink()
@@ -90,19 +103,59 @@ def write_state(directory, name, value):
             pass
 
 
-def write_helper_identity(directory):
-    """Record kernel process identity before any cancellable OAuth work."""
-    pid = os.getpid()
+def _chmod_private(path):
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        # Windows 及部分文件系统忽略 chmod，不是致命错误。
+        pass
+
+
+def _ps_environment():
+    """Force the C locale so `ps` prints an English date regardless of the shell locale."""
+    environment = dict(os.environ)
+    environment["LC_ALL"] = "C"
+    environment["LANG"] = "C"
+    return environment
+
+
+def process_identity(pid):
+    """Return (started_at, executable) for one PID, or ("", "") if unavailable."""
+    if IS_WINDOWS:
+        # 和 Node 侧的 powershell 查询保持同一格式，取消时才能逐字段比对。
+        script = (
+            "$p = Get-Process -Id %d -ErrorAction SilentlyContinue; "
+            "if ($p) { $p.StartTime.ToUniversalTime().ToString('o') + '|' + $p.Path }" % pid
+        )
+        output = subprocess.check_output(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+            text=True,
+            timeout=20,
+        ).strip()
+        started_at, separator, executable = output.partition("|")
+        if not separator:
+            return "", ""
+        return started_at.strip(), executable.strip()
+    environment = _ps_environment()
     started_at = subprocess.check_output(
         ["/bin/ps", "-p", str(pid), "-o", "lstart="],
         text=True,
         timeout=2,
+        env=environment,
     ).strip()
     executable = subprocess.check_output(
         ["/bin/ps", "-p", str(pid), "-o", "comm="],
         text=True,
         timeout=2,
+        env=environment,
     ).strip()
+    return started_at, executable
+
+
+def write_helper_identity(directory):
+    """Record kernel process identity before any cancellable OAuth work."""
+    pid = os.getpid()
+    started_at, executable = process_identity(pid)
     if not started_at or not executable:
         raise ValueError("process identity unavailable")
     write_state(directory, "helper.pid", {
@@ -118,7 +171,7 @@ def session_is_active(directory, identity):
         current = directory.lstat()
         return (
             stat.S_ISDIR(current.st_mode)
-            and stat.S_IMODE(current.st_mode) == 0o700
+            and (IS_WINDOWS or stat.S_IMODE(current.st_mode) == 0o700)
             and current.st_dev == identity.st_dev
             and current.st_ino == identity.st_ino
             and (directory / "running").is_file()
@@ -128,15 +181,25 @@ def session_is_active(directory, identity):
         return False
 
 
-def emit_error(directory, code):
+def safe_detail(value):
+    """Keep only an allow-listed status snippet; never response bodies or tokens."""
+    text = " ".join(str(value or "").split())
+    return text if re.fullmatch(r"HTTP [1-5][0-9]{2}( [A-Z][A-Z0-9_]{0,63})?", text) else ""
+
+
+def emit_error(directory, code, detail=""):
+    payload = {
+        "status": "error",
+        "error_code": code,
+        "completed_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    }
+    clean_detail = safe_detail(detail)
+    if clean_detail:
+        payload["detail"] = clean_detail
     try:
         if not (directory / "running").is_file() or (directory / "cancel").exists():
             return
-        write_state(directory, "error", {
-            "status": "error",
-            "error_code": code,
-            "completed_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        })
+        write_state(directory, "error", payload)
     except Exception:
         pass
     print(f"REAUTH_ERROR={code}", flush=True)
@@ -164,7 +227,11 @@ def validate_new_credential(directory, identity, credentials, quota_project, exp
             emit_error(directory, "REAUTH_ACCOUNT_IDENTITY_MISMATCH")
             return False
     except LoopbackError as exc:
-        emit_error(directory, VALIDATION_ERROR_CODES.get(exc.code, "REAUTH_VALIDATION_FAILED"))
+        emit_error(
+            directory,
+            VALIDATION_ERROR_CODES.get(exc.code, "REAUTH_VALIDATION_FAILED"),
+            getattr(exc, "detail", ""),
+        )
         return False
     except Exception:
         emit_error(directory, "REAUTH_VALIDATION_FAILED")

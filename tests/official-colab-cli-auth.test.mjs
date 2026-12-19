@@ -1024,5 +1024,7 @@ test('web credential import routes and files stay absent; UI only adds local Ter
   // The user explicitly requested a panel button in v1.8.0. It may launch a
   // local Terminal, but must not become an HTTP credential/import channel.
   assert.match(html, /state\.addAccountMode = 'cli'/);
-  assert.match(html, /授权码只在 Terminal 输入/);
+  assert.match(html, /授权码只在终端输入/);
+  // Windows 也要能用：文案必须同时提到命令提示符，不能只写 macOS Terminal。
+  assert.match(html, /Windows：命令提示符/);
 });

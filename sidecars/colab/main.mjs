@@ -26,6 +26,7 @@ import {
 import {
   OfficialCliReauthError,
   OFFICIAL_CLI_REAUTH_FLOW,
+  WINDOWS_TERMINAL_TITLE,
   applyCliReauthOutcomeToAuthState,
   createCliReauthPendingStarts,
   createOfficialCliReauthManager,
@@ -318,7 +319,7 @@ function getCliReauthPayload() {
 }
 
 function isOfficialCliLoginAvailable() {
-  return process.platform === 'darwin' &&
+  return (process.platform === 'darwin' || process.platform === 'win32') &&
     typeof process.env.ANTIGRAVITY_SIDECAR_UI_TOKEN === 'string' &&
     Boolean(process.env.ANTIGRAVITY_SIDECAR_UI_TOKEN.trim());
 }
@@ -736,7 +737,7 @@ async function getValidAccessToken(accountHintOrOpts = null, maybeOpts = {}) {
           const updated = await refreshOfficialCliBrokerAccount({
             accountStore,
             accountId: token.id,
-            quotaProjectId: loadConfig().quota_project_id,
+            quotaProjectId: token.quota_project_id || loadConfig().quota_project_id,
             proxyFetch,
             forceRefresh,
             forceOfficialRefresh,
@@ -2119,11 +2120,29 @@ const apiHandlers = {
       return { ok: false, error: err.message || String(err) };
     }
   },
-  // Terminal 由 AppleScript 啟動後可能被其他視窗／全屏 Space 擋住，
-  // 面板提供一键把 Terminal 帶到前台，避免用戶以為「點了沒反應」。
+  // 终端窗口可能被其他视窗／全屏 Space 挡住，
+  // 面板提供一个按钮把它带到前台，避免用户以为「点了没反应」。
   async 'auth.focus-terminal'() {
+    if (process.platform === 'win32') {
+      // cmd 窗口标题由 launcher 固定写成 WINDOWS_TERMINAL_TITLE，按标题激活。
+      const script = `$shell = New-Object -ComObject WScript.Shell; ` +
+        `if (-not $shell.AppActivate('${WINDOWS_TERMINAL_TITLE}')) { exit 1 }`;
+      try {
+        await new Promise((resolve, reject) => {
+          execFile(
+            'powershell.exe',
+            ['-NoProfile', '-NonInteractive', '-Command', script],
+            { timeout: 8000, windowsHide: true },
+            (err) => (err ? reject(err) : resolve())
+          );
+        });
+        return { ok: true };
+      } catch {
+        return { ok: false, error: '没有找到授权窗口，请在任务栏切换到 Colab Panel 授权窗口。' };
+      }
+    }
     if (process.platform !== 'darwin') {
-      return { ok: false, error: '官方 CLI Terminal 授权仅支持 macOS。' };
+      return { ok: false, error: '当前平台不支持自动切换终端窗口。' };
     }
     try {
       await new Promise((resolve, reject) => {

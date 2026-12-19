@@ -140,6 +140,37 @@ const TERMINAL_LAUNCHER = `on run argv
   end try
 end run`;
 
+// 官方 CLI 的 remote flow 需要一个真正带控制台的窗口让用户粘贴授权码：
+// macOS 用 Terminal + osascript，Windows 用 cmd 窗口 + 批处理包装。
+const SUPPORTED_TERMINAL_PLATFORMS = new Set(['darwin', 'win32']);
+// 固定 ASCII 标题：cmd 的代码页不可靠，而 focus-terminal 要靠这个标题匹配窗口。
+export const WINDOWS_TERMINAL_TITLE = 'Colab Panel - official CLI auth';
+
+export function buildWindowsLauncherScript({
+  pythonPath,
+  helperScriptPath,
+  stateDir,
+  quotaProjectId,
+  tempRoot,
+}) {
+  const quote = (value) => `"${String(value).replace(/"/g, '""')}"`;
+  return [
+    '@echo off',
+    'setlocal',
+    `title ${WINDOWS_TERMINAL_TITLE}`,
+    // 和 macOS 一样：helper 用 tempfile.gettempdir() 校验 state dir 的父目录，
+    // 所以把 TEMP/TMP 对齐到 sidecar 的 tempRoot（%TEMP% 可能来自另一套环境）。
+    `set "TEMP=${tempRoot}"`,
+    `set "TMP=${tempRoot}"`,
+    'set "PYTHONUTF8=1"',
+    `${quote(pythonPath)} ${quote(helperScriptPath)} --state-dir ${quote(stateDir)} --quota-project ${quote(quotaProjectId)}`,
+    'echo.',
+    'echo [Colab Panel] authorization finished; you can close this window.',
+    'pause >nul',
+    '',
+  ].join('\r\n');
+}
+
 export class OfficialCliReauthError extends Error {
   constructor(code, { causeCode = '' } = {}) {
     const safeCode = Object.hasOwn(CLI_REAUTH_ERROR_CODES, code) ? code : CLI_REAUTH_ERROR_CODES.REAUTH_FAILED;
@@ -254,7 +285,16 @@ function readStateFile(fsImpl, filePath, expectedStatus, platform) {
   const expectedKeys = expectedStatus === 'error'
     ? ['completed_at', 'error_code', 'status']
     : ['completed_at', 'status'];
-  if (keys.join(',') !== expectedKeys.join(',')) fail(CLI_REAUTH_ERROR_CODES.INVALID_STATE);
+  const allowedKeys = expectedStatus === 'error'
+    ? [...expectedKeys, 'detail'].sort()
+    : expectedKeys;
+  if (!expectedKeys.every((key) => keys.includes(key)) || keys.some((key) => !allowedKeys.includes(key))) {
+    fail(CLI_REAUTH_ERROR_CODES.INVALID_STATE);
+  }
+  if ('detail' in value &&
+      (typeof value.detail !== 'string' || !/^HTTP [1-5][0-9]{2}( [A-Z][A-Z0-9_]{0,63})?$/.test(value.detail))) {
+    fail(CLI_REAUTH_ERROR_CODES.INVALID_STATE);
+  }
   if (!Number.isFinite(Date.parse(value.completed_at))) fail(CLI_REAUTH_ERROR_CODES.INVALID_STATE);
   if (expectedStatus === 'error' &&
       (typeof value.error_code !== 'string' || !/^[A-Z][A-Z0-9_]{0,63}$/.test(value.error_code))) {
@@ -307,6 +347,8 @@ export function createOfficialCliReauthManager(options = {}) {
   const onEvent = typeof options.onEvent === 'function' ? options.onEvent : () => {};
   const helperScriptPath = options.helperScriptPath || HELPER_SCRIPT_PATH;
   const osascriptPath = options.osascriptPath || '/usr/bin/osascript';
+  const cmdPath = options.cmdPath || 'cmd.exe';
+  const powershellPath = options.powershellPath || 'powershell.exe';
   let active = null;
   let lastOutcome = { status: 'idle' };
   let closed = false;
@@ -339,10 +381,18 @@ export function createOfficialCliReauthManager(options = {}) {
     session.killTimer.unref?.();
   }
 
+  // ps 的日期会跟随 locale（中文环境会输出「六 12月/19 ...」），
+  // 身份比对必须固定 C locale，否则取消时永远匹配不上。
+  function identityProbeEnv() {
+    if (platform === 'win32') return { ...process.env };
+    return { PATH: '/usr/bin:/bin:/usr/sbin:/sbin', LC_ALL: 'C', LANG: 'C' };
+  }
+
   function execFileAsync(command, args, timeoutMs = 2000) {
     return new Promise((resolve, reject) => {
       execFileImpl(command, args, {
         encoding: 'utf8',
+        env: identityProbeEnv(),
         timeout: timeoutMs,
         // Only one PID's lstart/comm is read; output is never logged.
         maxBuffer: 64 * 1024,
@@ -384,7 +434,31 @@ export function createOfficialCliReauthManager(options = {}) {
     };
   }
 
+  async function windowsProcessIdentity(pid) {
+    const script = `$p = Get-Process -Id ${Number(pid)} -ErrorAction SilentlyContinue; ` +
+      `if ($p) { $p.StartTime.ToUniversalTime().ToString('o') + '|' + $p.Path }`;
+    let stdout;
+    try {
+      ({ stdout } = await execFileAsync(
+        powershellPath,
+        ['-NoProfile', '-NonInteractive', '-Command', script],
+        15_000
+      ));
+    } catch {
+      return { exists: false };
+    }
+    const raw = String(stdout || '').trim();
+    if (!raw) return { exists: false };
+    const separator = raw.indexOf('|');
+    if (separator <= 0) return { exists: false };
+    const startedAt = normalizeProcessValue(raw.slice(0, separator));
+    const executablePath = normalizeProcessValue(raw.slice(separator + 1));
+    if (!startedAt || !executablePath) return { exists: false };
+    return { exists: true, pid, started_at: startedAt, executable: executablePath };
+  }
+
   async function processIdentity(pid) {
+    if (platform === 'win32') return await windowsProcessIdentity(pid);
     let started;
     let executable;
     try {
@@ -402,12 +476,23 @@ export function createOfficialCliReauthManager(options = {}) {
     return { exists: true, pid, started_at: startedAt, executable: executablePath };
   }
 
+  function processNameOf(value) {
+    return String(normalizeProcessValue(value)).split(/[\\/]/).pop();
+  }
+
+  function sameProcessName(left, right) {
+    if (normalizeProcessValue(left) === normalizeProcessValue(right)) return true;
+    // 同一个可执行文件可能有多种路径写法（家目录 symlink／firmlink、大小写），
+    // 退一步只比文件名；PID 复用仍由 started_at 拦住。
+    return Boolean(processNameOf(left)) && processNameOf(left) === processNameOf(right);
+  }
+
   function identityMatches(expected, current) {
     return Boolean(
       current.exists &&
       current.pid === expected.pid &&
       normalizeProcessValue(current.started_at) === normalizeProcessValue(expected.started_at) &&
-      normalizeProcessValue(current.executable) === normalizeProcessValue(expected.executable)
+      sameProcessName(current.executable, expected.executable)
     );
   }
 
@@ -451,9 +536,11 @@ export function createOfficialCliReauthManager(options = {}) {
     session.finished = true;
     session.outcome = outcome;
     clearInterval(session.pollTimer);
+    clearInterval(session.identityTimer);
     clearTimeout(session.timeoutTimer);
     clearTimeout(session.launchTimer);
     session.launchTimer = null;
+    session.identityTimer = null;
     session.rejectLaunch?.(new OfficialCliReauthError(CLI_REAUTH_ERROR_CODES.TERMINAL_LAUNCH_FAILED));
     if (session.killTimer) clearTimeout(session.killTimer);
     session.pollTimer = null;
@@ -506,9 +593,13 @@ export function createOfficialCliReauthManager(options = {}) {
           : CLI_REAUTH_ERROR_CODES.REAUTH_FAILED;
         const error = new OfficialCliReauthError(CLI_REAUTH_ERROR_CODES.REAUTH_FAILED);
         error.code = code;
-        error.message = state.error_code === 'REAUTH_CANCELLED'
+        const baseMessage = state.error_code === 'REAUTH_CANCELLED'
           ? ERROR_MESSAGES.CANCELLED
           : HELPER_ERROR_MESSAGES[state.error_code] || `官方 CLI 重新授权失败（${code}）；请查看本机 Terminal 后重试。`;
+        // The helper only ever writes an allow-listed status snippet here.
+        error.message = state.error_code !== 'REAUTH_CANCELLED' && state.detail
+          ? `${baseMessage}（${state.detail}）`
+          : baseMessage;
         const outcome = safeOutcome(session, 'error', code);
         outcome.error = error.message;
         finalize(session, outcome);
@@ -519,8 +610,10 @@ export function createOfficialCliReauthManager(options = {}) {
       readStateFile(fsImpl, successPath, 'success', platform);
       session.finalizing = true;
       clearInterval(session.pollTimer);
+      clearInterval(session.identityTimer);
       clearTimeout(session.timeoutTimer);
       session.pollTimer = null;
+      session.identityTimer = null;
       session.timeoutTimer = null;
       try {
         let saved;
@@ -637,7 +730,7 @@ export function createOfficialCliReauthManager(options = {}) {
   }
 
   function start({ accountId, newAccount = false, confirmReplace = false, quotaProjectId: quotaProjectOverride = '' } = {}) {
-    if (platform !== 'darwin') fail(CLI_REAUTH_ERROR_CODES.UNSUPPORTED_PLATFORM);
+    if (!SUPPORTED_TERMINAL_PLATFORMS.has(platform)) fail(CLI_REAUTH_ERROR_CODES.UNSUPPORTED_PLATFORM);
     if (typeof env.ANTIGRAVITY_SIDECAR_UI_TOKEN !== 'string' || !env.ANTIGRAVITY_SIDECAR_UI_TOKEN.trim()) {
       fail(CLI_REAUTH_ERROR_CODES.UI_TOKEN_REQUIRED);
     }
@@ -700,6 +793,7 @@ export function createOfficialCliReauthManager(options = {}) {
       resolveLaunch: null,
       rejectLaunch: null,
       launchTimer: null,
+      identityTimer: null,
       launchAcknowledged: false,
       pollTimer: null,
       timeoutTimer: null,
@@ -740,16 +834,45 @@ export function createOfficialCliReauthManager(options = {}) {
 
     active = session;
     try {
-      session.launcher = spawnImpl(
-        osascriptPath,
-        ['-e', TERMINAL_LAUNCHER, pythonPath, helperScriptPath, dir, quotaProjectId],
-        {
-          env: sanitizeCliReauthEnv(env),
-          shell: false,
-          stdio: ['ignore', 'ignore', 'ignore'],
-          windowsHide: true,
-        }
-      );
+      if (platform === 'win32') {
+        const launcherScriptPath = path.join(dir, 'launch.cmd');
+        fsImpl.writeFileSync(
+          launcherScriptPath,
+          buildWindowsLauncherScript({
+            pythonPath,
+            helperScriptPath,
+            stateDir: dir,
+            quotaProjectId,
+            tempRoot: path.dirname(dir),
+          }),
+          { encoding: 'utf8' }
+        );
+        // `start` 会为子进程创建一个新的控制台窗口（Node 自己 spawn python 不会带控制台，
+        // 而官方 remote flow 需要用户在窗口里粘贴授权码）。/D 指定工作目录，命令用相对
+        // 文件名，避免路径带空格时被 cmd 的引号规则弄坏。
+        session.launcher = spawnImpl(
+          cmdPath,
+          ['/d', '/c', 'start', '', '/D', dir, 'cmd.exe', '/k', 'launch.cmd'],
+          {
+            env: sanitizeCliReauthEnv(env),
+            shell: false,
+            stdio: ['ignore', 'ignore', 'ignore'],
+            windowsHide: true,
+            detached: true,
+          }
+        );
+      } else {
+        session.launcher = spawnImpl(
+          osascriptPath,
+          ['-e', TERMINAL_LAUNCHER, pythonPath, helperScriptPath, dir, quotaProjectId],
+          {
+            env: sanitizeCliReauthEnv(env),
+            shell: false,
+            stdio: ['ignore', 'ignore', 'ignore'],
+            windowsHide: true,
+          }
+        );
+      }
     } catch {
       session.rejectLaunch?.(new OfficialCliReauthError(CLI_REAUTH_ERROR_CODES.TERMINAL_LAUNCH_FAILED));
       active = null;
@@ -766,6 +889,9 @@ export function createOfficialCliReauthManager(options = {}) {
     });
     session.launcher?.on?.('close', (code) => {
       if (session.finished) return;
+      // Windows 上 launcher 只是 `start`，它会立即退出（退出码 0），
+      // 不代表 helper 已经起来 —— 身份文件一律交给下面的轮询确认。
+      if (platform === 'win32') return;
       if (code === 0) {
         try {
           session.helperIdentity = readHelperIdentity(session);
@@ -791,6 +917,26 @@ export function createOfficialCliReauthManager(options = {}) {
       finishError(session, error);
     }, launchTimeoutMs);
     session.launchTimer.unref?.();
+    // 平台无关的启动确认：只要 helper 写出合法的 helper.pid 就算起来了。
+    // macOS 的 AppleScript 也在等同一个文件，这里再轮询一次可以覆盖
+    // Windows（`start` 立即返回）以及 AppleScript 来不及回报的情况。
+    session.identityTimer = setInterval(() => {
+      if (session.finished || session.launchAcknowledged) return;
+      let identity;
+      try {
+        identity = readHelperIdentity(session);
+      } catch {
+        return;
+      }
+      session.helperIdentity = identity;
+      session.launchAcknowledged = true;
+      if (session.identityTimer) clearInterval(session.identityTimer);
+      session.identityTimer = null;
+      clearTimeout(session.launchTimer);
+      session.launchTimer = null;
+      session.resolveLaunch?.();
+    }, 100);
+    session.identityTimer.unref?.();
     session.pollTimer = setInterval(() => {
       void poll(session);
     }, pollIntervalMs);

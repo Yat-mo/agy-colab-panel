@@ -2,6 +2,21 @@
 
 All notable changes to `agy-colab-panel` are documented in this file.
 
+## [1.10.0] - 2026-12-19
+
+### Added
+- **Windows 支持官方 CLI 登录**：此前该入口只在 macOS 可用。Windows 上会生成 `launch.cmd` 并用 `cmd /c start` 打开一个独立控制台窗口（标题固定 `Colab Panel - official CLI auth`）运行 helper，`TEMP`/`TMP` 强制对齐 state dir 父目录，避免 helper 的 `tempfile.gettempdir()` 校验失败。
+- `auth.focus-terminal` 增加 Windows 实现：用 PowerShell `AppActivate` 按窗口标题激活授权窗口。
+- Python helper 增加 Windows 分支：跳过 POSIX 权限位校验（Windows 的 chmod 只切换只读标志），进程身份改用 `Get-Process` 的 `StartTime` + `Path`，与 Node 侧格式一致，取消时仍按 PID + 身份逐字段比对。
+
+### Changed
+- 启动确认改为平台无关的 `helper.pid` 轮询：Windows 的 `cmd /c start` 会立即以 0 退出，旧逻辑会把这个退出码当作「身份已生成」而误判 `TERMINAL_LAUNCH_FAILED`。
+- 面板文案改为「终端窗口（macOS：Terminal／Windows：命令提示符）」，不再只写 macOS。
+
+### 验证边界
+- macOS：真实回归（确认弹层、Terminal 启动、身份轮询、取消清理）。
+- Windows：只有单元测试覆盖 launcher 参数、`launch.cmd` 内容、不依赖 launcher 退出码、身份轮询与状态机；**没有在真实 Windows 机器上端到端跑过**。
+
 ## [1.9.2] - 2026-12-19
 
 ### Fixed

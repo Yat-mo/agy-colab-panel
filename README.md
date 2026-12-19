@@ -6,8 +6,8 @@
 
 | 项目 | 说明 |
 | :--- | :--- |
-| 当前版本 | **v1.9.2**（增强版，`main` 分支） |
-| 平台 | macOS / Windows / Linux（官方 CLI Terminal 登录仅 macOS） |
+| 当前版本 | **v1.10.0**（增强版，`main` 分支） |
+| 平台 | macOS / Windows / Linux（官方 CLI 终端登录：macOS、Windows；Linux 用 Loopback 或面板 OAuth） |
 | 协议 | MIT |
 | 上游基础 | [cyscjl/agy-colab-panel](https://github.com/cyscjl/agy-colab-panel) |
 
@@ -70,7 +70,7 @@ Windows PowerShell：
 git clone --branch main https://github.com/Yat-mo/agy-colab-panel.git "$env:USERPROFILE\.gemini\config\plugins\agy-colab-panel"
 ```
 
-装完确认 `plugin.json` 里的版本为 **1.9.2**。上游 `cyscjl/agy-colab-panel` 的 `main` 仍是旧版，Loopback 登录、Token Broker、guest CLI 登录、面板 CLI 重新授权等功能只在增强版里。
+装完确认 `plugin.json` 里的版本为 **1.10.0**。上游 `cyscjl/agy-colab-panel` 的 `main` 仍是旧版，Loopback 登录、Token Broker、guest CLI 登录、面板 CLI 重新授权等功能只在增强版里。
 
 ### 启用
 1. **完全退出并重新打开** Antigravity（不是只关窗口），让它扫描新插件目录
@@ -83,13 +83,13 @@ git clone --branch main https://github.com/Yat-mo/agy-colab-panel.git "$env:USER
 
 | 方式 | 平台 | 需要 | 适合 |
 | :--- | :--- | :--- | :--- |
-| 官方 CLI 登录 | macOS | `google-colab-cli` + Python | 不想自己建 GCP OAuth 应用，凭证由官方 CLI 保管 |
+| 官方 CLI 登录 | macOS / Windows | `google-colab-cli` + Python | 不想自己建 GCP OAuth 应用，凭证由官方 CLI 保管 |
 | 一条命令 Loopback | 全平台 | 自建 `client_secret.json` + quota project | 想账号完全掌握在自己手里 |
 | 面板 OAuth | 全平台 | 自建 `client_secret.json` | 习惯点按钮登录，含 Windows / Linux |
 
-### 方式 A：官方 CLI 登录（macOS，推荐）
+### 方式 A：官方 CLI 登录（macOS / Windows，推荐）
 
-面板「登录」→ **官方 CLI 登录**。确认覆盖提示后，本机会打开 Terminal 并打印一条 Google 授权网址：
+面板「登录」→ **官方 CLI 登录**。确认覆盖提示后，本机会打开终端窗口并打印一条 Google 授权网址（macOS 是「终端／Terminal」，Windows 是一个标题为 `Colab Panel - official CLI auth` 的命令提示符窗口）：
 
 1. 在浏览器打开该网址，用你自己的 Google 账号同意
 2. 把 Google 显示的**授权码粘贴回 Terminal** 并回车
@@ -99,7 +99,7 @@ git clone --branch main https://github.com/Yat-mo/agy-colab-panel.git "$env:USER
 - 授权码**只在 Terminal 输入**，不会经过面板、日志、对话或任何 AI
 - 新 CLI 登录会覆盖官方 CLI 的全域 credential，其他 broker 账号无法同时自动续期
 - 需要提供 quota project（已启用 Colab API 的 GCP 项目 ID）
-- Terminal 被别的窗口挡住时，面板上有「**显示 Terminal**」按钮；始终看不到就把 Terminal 带到前台
+- 终端窗口被别的窗口挡住时，面板上有「**显示 Terminal**」按钮（Windows 按窗口标题激活）；始终看不到就到任务栏切换过去
 - 整个流程 10 分钟超时，超时会清理临时状态，不会写入 credential
 
 ### 方式 B：一条命令 Loopback 登录
@@ -205,6 +205,7 @@ Windows 对应 `%USERPROFILE%\.gemini\antigravity\sidecar_data\agy-colab-panel\c
 
 完整记录见 [CHANGELOG.md](CHANGELOG.md)。
 
+- **v1.10.0** — Windows 支持官方 CLI 登录（`cmd /c start` 打开独立控制台 + `launch.cmd`，TEMP/TMP 对齐、按窗口标题激活、Python helper 走 `Get-Process` 进程身份）；启动确认改为平台无关的 `helper.pid` 轮询。
 - **v1.9.2** — Terminal 被挡住时提供「显示 Terminal」一键唤起；修复 Terminal 启动慢被误判失败、以及 `TMPDIR` 与 sidecar 不一致导致 helper 直接报 `REAUTH_ERROR=REAUTH_STATUS_WRITE_FAILED`。
 - **v1.9.1** — 修复「官方 CLI 登录点了没反应」：Antigravity 插件 webview 会静默吞掉 `window.confirm`，改用面板内确认弹层；概览面板的首次 CLI 登录统一引导回侧栏确认。
 - **v1.9.0** — guest／添加账号新增「官方 CLI 登录」；early-401 强制刷新保护。

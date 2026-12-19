@@ -913,7 +913,10 @@ test('Python helper failures are static and do not write success or leak credent
         const result = runPythonHelper(fake);
         assert.notEqual(result.status, 0);
         const error = JSON.parse(fs.readFileSync(path.join(fake.sessionDir, 'error'), 'utf8'));
-        assert.deepEqual(Object.keys(error).sort(), ['completed_at', 'error_code', 'status']);
+        assert.deepEqual(Object.keys(error).filter((key) => key !== 'detail').sort(), ['completed_at', 'error_code', 'status']);
+        if ('detail' in error) {
+          assert.match(error.detail, /^HTTP [1-5][0-9]{2}( [A-Z][A-Z0-9_]{0,63})?$/);
+        }
         assert.equal(error.error_code, code);
         assert.equal(fs.existsSync(path.join(fake.sessionDir, 'success')), false);
         assert.equal(fs.existsSync(fake.keyringPath), keyringExpected);
@@ -971,4 +974,66 @@ test('safe reauth errors discard injected credential messages', () => {
   const safe = new OfficialCliReauthError(CLI_REAUTH_ERROR_CODES.REAUTH_FAILED);
   assert.equal(safe.message.includes(SYNTHETIC_SECRET), false);
   assert.equal(error.message.includes(SYNTHETIC_SECRET), true);
+});
+
+test('Windows flow opens a cmd window, waits for the helper identity instead of the launcher exit code', async () => {
+  const context = makeContext();
+  try {
+    const launches = [];
+    const manager = createOfficialCliReauthManager({
+      accountStore: context.accountStore,
+      env: context.env,
+      home: context.home,
+      tempRoot: context.tempRoot,
+      platform: 'win32',
+      spawnImpl: (command, args, options) => {
+        launches.push({ command, args, options });
+        const child = new EventEmitter();
+        // `cmd /c start` 会立即以 0 退出，而这时 helper 还没起来；
+        // 旧逻辑会把这个 0 当成「身份已就绪」而直接失败。
+        setTimeout(() => {
+          child.exitCode = 0;
+          child.emit('close', 0);
+        }, 0);
+        return child;
+      },
+      helperScriptPath: HELPER,
+      pollIntervalMs: 5,
+      timeoutMs: 2000,
+      refreshAccount: async () => ({ id: EMAIL }),
+    });
+
+    const started = manager.start({ accountId: EMAIL });
+    const dir = sessionDir(context, started.sessionId);
+
+    assert.equal(launches.length, 1);
+    assert.equal(launches[0].command, 'cmd.exe');
+    assert.deepEqual(
+      launches[0].args,
+      ['/d', '/c', 'start', '', '/D', dir, 'cmd.exe', '/k', 'launch.cmd']
+    );
+    assert.equal(launches[0].options.shell, false);
+
+    const script = fs.readFileSync(path.join(dir, 'launch.cmd'), 'utf8');
+    assert.match(script, /^@echo off/);
+    assert.match(script, /title Colab Panel - official CLI auth/);
+    assert.match(script, /set "TEMP=/);
+    assert.match(script, /set "TMP=/);
+    assert.match(script, /--state-dir/);
+    assert.match(script, /--quota-project "test-project"/);
+
+    // launcher 已以 0 退出，但 helper 身份未出现：流程必须还在 running。
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    assert.equal(manager.status().status, 'running');
+
+    writeIdentity(dir);
+    writeState(dir, CLI_REAUTH_STATE_FILES.success, {
+      status: 'success',
+      completed_at: new Date().toISOString(),
+    });
+    await waitFor(() => manager.status().status === 'success');
+    await manager.cancel();
+  } finally {
+    cleanup(context);
+  }
 });
