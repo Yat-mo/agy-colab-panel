@@ -2,7 +2,7 @@
 
 基于 Antigravity 2.0 官方 UI Extension（Sidecar）规范编写。插件主体零 `npm install` 依赖，直接复用 Antigravity 内置 Node.js 与 `sidecar_sdk`；一条命令 Loopback 登录另需官方 `google-colab-cli`／Python 环境。默认支持在**原生插件窗口**完整使用（无需 `DevToolsActivePort`），同时提供**一键「概览嵌入」开关**、**免 TUN 独立代理（含外部智能退让）**、**4 分钟独立后台保活**、**内置 AI MCP 抢算力接管**以及**一键热更新**。
 
-当前增强版为 **v1.7.1**，位于 `feat/official-cli-auth` 分支，新增一条命令 Loopback 登录（PKCE、state 与 quota project）、官方 CLI Token Broker 自动续期（面板不保存 refresh token）、quota project 持久化及重定向防泄漏。已通过 **90 项测试**，并完成真实 Google 登录、keyring 写入、面板导入、broker 强制续期和重启后 sidecar 认证验证。
+当前增强版为 **v1.7.1**，位于 `main` 分支，新增一条命令 Loopback 登录（PKCE、state 与 quota project）、官方 CLI Token Broker 自动续期（面板不保存 refresh token）、quota project 持久化及重定向防泄漏。已通过 **90 项测试**，并完成真实 Google 登录、keyring 写入、面板导入、broker 强制续期和重启后 sidecar 认证验证。
 
 ![Colab 算力面板界面预览](assets/preview.png)
 
@@ -48,20 +48,20 @@
 
 ## 安装方式
 
-### 方式一：下载当前分支压缩包（推荐体验 v1.7.1）
-下载 [feat/official-cli-auth 分支 ZIP](https://github.com/Yat-mo/agy-colab-panel/archive/refs/heads/feat/official-cli-auth.zip)，解压后将解压出的文件夹重命名为 `agy-colab-panel`，再复制到：
+### 方式一：下载 main 分支压缩包（推荐体验 v1.7.1）
+下载 [main 分支 ZIP](https://github.com/Yat-mo/agy-colab-panel/archive/refs/heads/main.zip)，解压后将解压出的文件夹重命名为 `agy-colab-panel`，再复制到：
 - macOS／Linux：`~/.gemini/config/plugins/agy-colab-panel`
 - Windows：`%USERPROFILE%\.gemini\config\plugins\agy-colab-panel`
 
 ### 方式二：Git 克隆
 macOS／Linux：
 ```bash
-git clone --branch feat/official-cli-auth https://github.com/Yat-mo/agy-colab-panel.git ~/.gemini/config/plugins/agy-colab-panel
+git clone --branch main https://github.com/Yat-mo/agy-colab-panel.git ~/.gemini/config/plugins/agy-colab-panel
 ```
 
 Windows PowerShell：
 ```powershell
-git clone --branch feat/official-cli-auth https://github.com/Yat-mo/agy-colab-panel.git "$env:USERPROFILE\.gemini\config\plugins\agy-colab-panel"
+git clone --branch main https://github.com/Yat-mo/agy-colab-panel.git "$env:USERPROFILE\.gemini\config\plugins\agy-colab-panel"
 ```
 
 > 上游 `cyscjl/agy-colab-panel` 的 `main` 分支和 Release 可能仍是旧版。使用 Loopback 登录、Token Broker 等增强功能前，请确认 `plugin.json` 中的版本为 **1.7.1**。
@@ -218,7 +218,7 @@ node colab-login.mjs \
 
 ## 协议与链接
 - **开源协议**：<a href="LICENSE" target="_blank" rel="noopener noreferrer">MIT License</a>
-- **当前增强版**：<a href="https://github.com/Yat-mo/agy-colab-panel/tree/feat/official-cli-auth" target="_blank" rel="noopener noreferrer">Yat-mo/agy-colab-panel · feat/official-cli-auth</a>
+- **当前增强版**：<a href="https://github.com/Yat-mo/agy-colab-panel/tree/main" target="_blank" rel="noopener noreferrer">Yat-mo/agy-colab-panel · main</a>
 - **上游项目**：<a href="https://github.com/cyscjl/agy-colab-panel" target="_blank" rel="noopener noreferrer">cyscjl/agy-colab-panel</a>
 - **友情链接**：
   - <a href="https://github.com/WhiteBr1ck/agy-powertools" target="_blank" rel="noopener noreferrer">Agy Powertools</a> - Antigravity 2.0 本地增强插件（上下文与用量统计、多账号切换、额度估算、免 TUN 代理、第三方模型子代理）
