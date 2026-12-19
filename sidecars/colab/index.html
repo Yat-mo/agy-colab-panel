@@ -1445,7 +1445,7 @@
     <!-- 授权等待横幅（支持复制链接与取消授权） -->
     <div class="surface drawer" id="authPendingBar" hidden style="padding:9px 12px;gap:6px;">
       <div class="row">
-        <span class="muted">正在等待浏览器完成 Google OAuth 授权...</span>
+        <span class="muted" id="authPendingText">正在等待浏览器完成 Google OAuth 授权...</span>
         <div class="row-actions">
           <button type="button" class="btn btn-sm" id="copyPendingAuthUrlBtn">复制链接</button>
           <button type="button" class="btn btn-sm btn-danger" id="cancelAuthBtn">取消授权</button>
@@ -1776,6 +1776,7 @@
         submitAddAccountBtn: document.getElementById('submitAddAccountBtn'),
         accountsCardList: document.getElementById('accountsCardList'),
         authPendingBar: document.getElementById('authPendingBar'),
+        authPendingText: document.getElementById('authPendingText'),
         copyPendingAuthUrlBtn: document.getElementById('copyPendingAuthUrlBtn'),
         cancelAuthBtn: document.getElementById('cancelAuthBtn'),
         cancelGuestAuthBtn: document.getElementById('cancelGuestAuthBtn'),
@@ -1822,6 +1823,7 @@
         quotaProjectId: '',
         loginState: 'idle',
         authUrl: '',
+        cliReauth: { status: 'idle' },
         error: '',
         needsReauth: false,
         permPending: false,
@@ -2122,6 +2124,15 @@
         return null;
       }
 
+      function isCliReauthPending() {
+        return state.cliReauth?.status === 'running' || state.cliReauth?.status === 'refreshing';
+      }
+
+      function activeAccountIsCliBroker() {
+        const active = state.accounts.find((acc) => acc.active) || null;
+        return Boolean(active?.official_cli_broker);
+      }
+
       function renderTopbar() {
         el.pluginVersion.textContent = state.version ? `v${state.version}` : '';
 
@@ -2142,10 +2153,14 @@
             state.runtimes.length > 0 ? `${accPrefix}${state.runtimes.length} 台实例运行中` : `${accPrefix}Colab 已连接`;
         } else if (state.loginState === 'pending') {
           el.statusDot.className = 'status-dot queuing';
-          el.statusLabel.textContent = '等待浏览器授权...';
+          el.statusLabel.textContent = isCliReauthPending()
+            ? (state.cliReauth?.status === 'refreshing' ? '正在验证并更新官方 CLI 账号...' : '请在本机 Terminal 完成官方授权...')
+            : '等待浏览器授权...';
         } else {
           el.statusDot.className = 'status-dot';
-          el.statusLabel.textContent = state.hasClientId ? '未登录' : '待配置 OAuth';
+          el.statusLabel.textContent = state.hasClientId
+            ? '未登录'
+            : (activeAccountIsCliBroker() ? '需通过官方 CLI 重新授权' : '待配置 OAuth');
         }
 
         el.refreshBtn.disabled = Boolean(state.loading || !state.authenticated);
@@ -2167,7 +2182,9 @@
               ? `<div class="row" style="justify-content:flex-end;gap:6px;">
                   ${state.authUrl && state.loginState === 'pending' ? '<button type="button" class="btn btn-sm" data-action="copy-auth-url">复制链接</button>' : ''}
                   <button type="button" class="btn btn-sm btn-primary" data-action="login" ${state.loginState === 'pending' ? 'disabled' : ''}>
-                    ${state.loginState === 'pending' ? '等待浏览器授权...' : '重新授权'}
+                    ${state.loginState === 'pending'
+                      ? (isCliReauthPending() ? '请在 Terminal 授权...' : '等待浏览器授权...')
+                      : (activeAccountIsCliBroker() ? '在 Terminal 重新授权' : '重新授权')}
                   </button>
                 </div>`
               : '';
@@ -2203,10 +2220,19 @@
       function openAddAccountDrawer(targetAcc = null) {
         state.showSettings = false;
         state.addAccountOpen = true;
-        state.addAccountTarget = targetAcc ? { ...targetAcc } : null;
+        state.addAccountTarget = targetAcc ? {
+          id: targetAcc.id,
+          email: targetAcc.email,
+          label: targetAcc.label,
+          has_custom_oauth: targetAcc.has_custom_oauth,
+          official_cli_broker: targetAcc.official_cli_broker,
+          quota_project_id: targetAcc.quota_project_id,
+        } : null;
         state.addAccountError = '';
-        // 添加第二个账号或目标账号本来就带独立 OAuth 时默认选择「独立 client_secret.json」；若无默认凭证也强制选独立
-        if (!state.hasClientId) {
+        // Broker 账号必须走官方 CLI；其他账号保留原有 OAuth 模式选择。
+        if (targetAcc?.official_cli_broker) {
+          state.addAccountMode = 'cli';
+        } else if (!state.hasClientId) {
           state.addAccountMode = 'custom';
         } else if (targetAcc) {
           state.addAccountMode = targetAcc.has_custom_oauth ? 'custom' : 'shared';
@@ -2232,7 +2258,7 @@
 
         const target = state.addAccountTarget;
         el.addAccountTitle.textContent = target
-          ? `配置 OAuth / 重新授权 · ${target.label || target.email}`
+          ? `${target.official_cli_broker ? '官方 CLI 重新授权' : '配置 OAuth / 重新授权'} · ${target.label || target.email}`
           : '添加 Google 账号';
 
         const canUseShared = Boolean(state.hasClientId);
@@ -2244,10 +2270,12 @@
         el.oauthModeSharedTab.disabled = !canUseShared;
 
         const isCustom = state.addAccountMode === 'custom';
-        el.addAccountCustomFields.hidden = !isCustom;
-        el.addAccountSharedHint.hidden = isCustom;
+        el.addAccountCustomFields.hidden = !isCustom || Boolean(target?.official_cli_broker);
+        el.addAccountSharedHint.hidden = isCustom && !target?.official_cli_broker;
 
-        if (!isCustom) {
+        if (target?.official_cli_broker) {
+          el.addAccountSharedHint.hidden = false;
+        } else if (!isCustom) {
           el.addAccountSharedHint.textContent = target
             ? `将使用默认 OAuth 凭证（${state.clientIdPreview || '已配置'}）为 ${target.email || target.label} 发起重新授权。`
             : `将复用默认 OAuth 凭证（${state.clientIdPreview || '已配置'}）发起授权。请确认新账号已加入对应 GCP 项目的「测试用户」列表；若新账号有独立的 GCP 项目，请切换到左侧「独立 client_secret.json」。`;
@@ -2257,10 +2285,20 @@
           el.addAccountSecretInput.placeholder = '粘贴该账号独立的桌面端 client_secret.json 全文（每个 Google 账号可绑定各自的 GCP 项目凭证）';
         }
 
+        el.oauthModeCustomTab.hidden = Boolean(target?.official_cli_broker);
+        el.oauthModeSharedTab.hidden = Boolean(target?.official_cli_broker);
+
+        if (target?.official_cli_broker) {
+          el.addAccountSharedHint.hidden = false;
+          el.addAccountSharedHint.textContent = '将在本机 macOS Terminal 运行官方 google-colab-cli remote OAuth flow。授权码只在 Terminal 输入，不会发送到本面板；官方写入 keyring 成功后，面板再读取、验证并更新当前账号。';
+        }
+
         el.addAccountError.hidden = !state.addAccountError;
         if (state.addAccountError) el.addAccountError.textContent = state.addAccountError;
         el.submitAddAccountBtn.disabled = state.loginState === 'pending';
-        el.submitAddAccountBtn.textContent = state.loginState === 'pending' ? '等待浏览器授权...' : '开始浏览器授权';
+        el.submitAddAccountBtn.textContent = state.loginState === 'pending'
+          ? (isCliReauthPending() ? '请在 Terminal 授权...' : '等待浏览器授权...')
+          : (target?.official_cli_broker ? '打开 Terminal 重新授权' : '开始浏览器授权');
       }
 
       function renderAccountsCards() {
@@ -2338,9 +2376,11 @@
             }
 
             const isRenaming = state.renamingAccountId === acc.id;
-            const oauthTag = acc.has_custom_oauth
-              ? `<span class="acc-oauth-tag" title="独立 OAuth Client: ${escapeHtml(acc.client_id_preview || '已绑定')}">独立 OAuth</span>`
-              : '';
+            const oauthTag = acc.official_cli_broker
+              ? '<span class="acc-oauth-tag" title="长期 credential 由官方 google-colab-cli 持有">官方 CLI</span>'
+              : (acc.has_custom_oauth
+                ? `<span class="acc-oauth-tag" title="独立 OAuth Client: ${escapeHtml(acc.client_id_preview || '已绑定')}">独立 OAuth</span>`
+                : '');
             const footRight = acc.quota_project_id
               ? `<span title="Quota Project ID">${escapeHtml(acc.quota_project_id)}</span>`
               : (acc.has_custom_oauth ? `<span>${escapeHtml(acc.client_id_preview)}</span>` : '<span>默认 OAuth</span>');
@@ -2375,7 +2415,7 @@
                   <button type="button" class="acc-icon-btn" data-acc-rename="${escapeHtml(acc.id)}" title="修改账号别名">
                     <svg viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
                   </button>
-                  <button type="button" class="acc-icon-btn" data-acc-oauth="${escapeHtml(acc.id)}" title="配置独立 OAuth / 重新授权" ${state.loginState === 'pending' ? 'disabled' : ''}>
+                  <button type="button" class="acc-icon-btn" data-acc-oauth="${escapeHtml(acc.id)}" title="${acc.official_cli_broker ? '在 macOS Terminal 使用官方 CLI 重新授权' : '配置独立 OAuth / 重新授权'}" ${state.loginState === 'pending' ? 'disabled' : ''}>
                     <svg viewBox="0 0 24 24"><circle cx="7.5" cy="15.5" r="4.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/></svg>
                   </button>
                   <button type="button" class="acc-icon-btn danger" data-acc-remove="${escapeHtml(acc.id)}" title="移除此账号">
@@ -2433,7 +2473,7 @@
         el.accountsManageList.innerHTML = list
           .map((acc) => {
             const bal = acc.balance != null ? `${acc.balance.toFixed(2)} CU` : (acc.authenticated ? '余额待同步' : '需重新授权');
-            const oauthTag = acc.has_custom_oauth ? '独立 OAuth' : '默认 OAuth';
+            const oauthTag = acc.official_cli_broker ? '官方 CLI' : (acc.has_custom_oauth ? '独立 OAuth' : '默认 OAuth');
             const meta = [acc.email || acc.id, acc.tier || '', bal, oauthTag, acc.active_runtimes > 0 ? `${acc.active_runtimes} 台运行中` : ''].filter(Boolean).join(' · ');
             return `<div class="account-manage-row">
               <div class="account-manage-meta">
@@ -2445,7 +2485,7 @@
               </div>
               <div class="row-actions">
                 ${!acc.active ? `<button type="button" class="btn btn-sm" data-acc-switch="${escapeHtml(acc.id)}">切换</button>` : ''}
-                <button type="button" class="btn btn-sm" data-acc-oauth="${escapeHtml(acc.id)}" ${state.loginState === 'pending' ? 'disabled' : ''}>OAuth / 重登</button>
+                <button type="button" class="btn btn-sm" data-acc-oauth="${escapeHtml(acc.id)}" ${state.loginState === 'pending' ? 'disabled' : ''}>${acc.official_cli_broker ? 'Terminal 重登' : 'OAuth / 重登'}</button>
                 <button type="button" class="btn btn-sm btn-danger" data-acc-remove="${escapeHtml(acc.id)}">移除</button>
               </div>
             </div>`;
@@ -2457,6 +2497,13 @@
         renderAccountsCards();
         const hasAccounts = Array.isArray(state.accounts) && state.accounts.length > 0;
         el.authPendingBar.hidden = !(state.loginState === 'pending' && (hasAccounts || state.addAccountOpen));
+        const cliPending = isCliReauthPending();
+        el.authPendingText.textContent = cliPending
+          ? (state.cliReauth?.status === 'refreshing'
+            ? '官方 CLI 已保存 credential，正在读取、验证并更新面板账号...'
+            : '请在本机 macOS Terminal 完成官方 google-colab-cli 授权；授权码只在 Terminal 输入，不会发送到面板。')
+          : '正在等待浏览器完成 Google OAuth 授权...';
+        el.copyPendingAuthUrlBtn.hidden = cliPending || !state.authUrl;
         el.heroGuestBody.hidden = hasAccounts || state.authenticated || !state.connected || state.addAccountOpen;
 
         if (!hasAccounts && !state.authenticated && state.connected && !state.addAccountOpen) {
@@ -3077,6 +3124,7 @@
         const nextActiveId = state.activeAccount?.id || '';
         if (typeof snap.login_state === 'string') state.loginState = snap.login_state;
         if (typeof snap.auth_url === 'string') state.authUrl = snap.auth_url;
+        if (snap.cli_reauth && typeof snap.cli_reauth === 'object') state.cliReauth = snap.cli_reauth;
         if (typeof snap.keep_alive_enabled === 'boolean') state.keepAliveEnabled = snap.keep_alive_enabled;
         if (snap.keep_alive_stats) state.keepAliveStats = snap.keep_alive_stats;
 
@@ -3157,6 +3205,7 @@
           if (st.active_account !== undefined) state.activeAccount = st.active_account || null;
           state.loginState = st.login_state || 'idle';
           state.authUrl = st.auth_url || '';
+          if (st.cli_reauth && typeof st.cli_reauth === 'object') state.cliReauth = st.cli_reauth;
           if (Number.isInteger(st.sync_version)) state.syncVersion = st.sync_version;
           if (typeof st.keep_alive_enabled === 'boolean') state.keepAliveEnabled = st.keep_alive_enabled;
           if (st.keep_alive_stats) state.keepAliveStats = st.keep_alive_stats;
@@ -3257,6 +3306,18 @@
         try {
           const res = await callApi('/api/auth/login', opts);
           if (res.ok === false) throw new Error(res.error || '登录失败');
+          if (res.status === 'cancelled') {
+            state.loginState = 'idle';
+            state.authUrl = '';
+            state.cliReauth = { status: 'idle' };
+            state.addAccountError = '';
+            showToast('已取消授权');
+            renderTopbar();
+            renderHeroAndSwitches();
+            renderSettings();
+            return;
+          }
+          if (res.cli_reauth && typeof res.cli_reauth === 'object') state.cliReauth = res.cli_reauth;
           if (res.auth_url) state.authUrl = res.auth_url;
           renderTopbar();
           renderHeroAndSwitches();
@@ -3506,22 +3567,40 @@
       });
 
       el.logoutBtn.addEventListener('click', async () => {
-        await callApi('/api/auth/logout', { account_id: state.activeAccount?.id || '' });
-        state.showSettings = false;
-        showToast('已退出当前账号');
-        await syncAll({ refreshOverview: true });
+        try {
+          const res = await callApi('/api/auth/logout', { account_id: state.activeAccount?.id || '' });
+          if (res?.ok === false) throw new Error(res.error || '退出失败');
+          state.showSettings = false;
+          showToast('已退出当前账号');
+          await syncAll({ refreshOverview: true });
+        } catch (err) {
+          state.error = err.message || String(err);
+          renderAll();
+          await syncAll({ refreshOverview: false, silent: true });
+        }
       });
 
       async function cancelPendingAuth() {
         try {
-          await callApi('/api/auth/cancel');
-        } catch {}
-        clearTimeout(authPollTimer);
-        state.loginState = 'idle';
-        state.authUrl = '';
-        state.addAccountError = '';
-        showToast('已取消授权');
-        renderAll();
+          const res = await callApi('/api/auth/cancel');
+          if (res?.ok === false) throw new Error(res.error || '取消失败');
+          clearTimeout(authPollTimer);
+          state.addAccountError = '';
+          if (res.status === 'cancelled') {
+            state.loginState = 'idle';
+            state.authUrl = '';
+            state.cliReauth = { status: 'idle' };
+            showToast('已取消授权');
+          } else {
+            showToast(res.status === 'success' ? '重新授权已完成' : '授权状态已更新');
+          }
+          await syncAll({ refreshOverview: res.status === 'success', silent: true });
+          renderAll();
+        } catch (err) {
+          state.error = err.message || String(err);
+          renderAll();
+          await syncAll({ refreshOverview: false, silent: true });
+        }
       }
 
       el.openAddAccountBtn.addEventListener('click', () => {

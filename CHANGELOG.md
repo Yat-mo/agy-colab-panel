@@ -2,6 +2,28 @@
 
 All notable changes to `agy-colab-panel` are documented in this file.
 
+## [1.8.0] - 2026-12-19
+
+### Added
+- 官方 CLI broker 账号的面板「重新授权」现在启动 macOS Terminal 中的官方 `google-colab-cli` remote OAuth flow，不再要求面板 `client_id`／`client_secret.json`。
+- 授权码只在 Terminal 输入；官方 keyring 写入成功后写无凭据的本机 `success` 状态文件，面板再通过现有 broker 读取、验证并更新短期 access token。
+- 主面板、账号管理抽屉及右侧 Overview 同步显示 Terminal 授权、credential 验证和取消状态。
+
+### Security
+- 不新增网页 credential／authorization-code／import HTTP 路由；CLI 动作要求 `ANTIGRAVITY_SIDECAR_UI_TOKEN`，缺失时 fail closed。
+- 新 credential 写入 keyring 前必须通过必要 scopes、refresh token、权威 userinfo 和 Colab 只读 API 验证，且 userinfo 邮箱必须与目标账号完全一致；验证 endpoint 固定为 Google，不允许环境变量改向。保存后还必须读回 keyring 一致才报告成功。
+- 随机 `.cli-reauth-*` 目录强制 `0700`，状态文件强制 `0600` 且严格 allow-list；取消时按 PID 核对并终止 helper，确认退出后才清理本次目录，失败则保留现场且不误报成功。
+- 重新授权期间阻止同账号后台刷新、账号切换、改名及另一套 OAuth 流程；既有刷新会先等待完成，旧 OAuth callback 按 generation 失效。pending-start 也可取消，切号／改名／移除会检查该窗口。非 macOS 首版静态拒绝，不声称跨平台支持。
+- 前端按 `cancelled`、`success`、`error` 分别展示结果；success 先于 cancel 时显示完成，不误报取消。进程管理改为 Python 启动后写 `pid/lstart/executable` 身份文件，AppleScript 等待启动确认；取消时比较同一 PID 的启动时间和可执行文件，不做命令行子串匹配，PID 重用也不会被误杀。
+
+### Fixed
+- broker 账号在账号抽屉中不再被 `custom` 模式的前置校验误要求 `client_secret.json`。
+- quota project 在启动 Terminal 前验证，并在整次流程中固定，避免中途配置变化导致验证与续期使用不同项目。
+
+### 验证边界
+- 合成测试覆盖 Terminal 参数、状态文件权限与字段、预验证失败不写 keyring、固定 endpoint、取消／超时清理、broker 强制刷新及错误脱敏。
+- 已完成安装及宿主鉴权验证；真实 Terminal、Google OAuth、keyring 和 Antigravity 按钮端到端仍待用户操作，不以合成测试代替。
+
 ## [1.7.1] - 2026-12-19
 
 ### Added

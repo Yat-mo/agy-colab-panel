@@ -39,8 +39,10 @@ const EXCLUDE_BASENAMES = new Set([
 
 function shouldCopy(srcPath) {
   const base = path.basename(srcPath);
+  if (srcPath.split(path.sep).includes('__pycache__')) return false;
   if (EXCLUDE_BASENAMES.has(base)) return false;
-  if (base.endsWith('.log') || base.endsWith('.tmp') || base.endsWith('.zip') || base.endsWith('.lock')) return false;
+  if (base.endsWith('.log') || base.endsWith('.tmp') || base.endsWith('.zip') || base.endsWith('.lock') ||
+      base.endsWith('.pyc') || base.endsWith('.pyo')) return false;
   return true;
 }
 
@@ -112,8 +114,10 @@ try {
     'sidecars/colab/main.mjs',
     'sidecars/colab/data-dir.mjs',
     'sidecars/colab/official-colab-cli-auth.mjs',
+    'sidecars/colab/official-cli-reauth.mjs',
     'sidecars/colab/official_cli_access_token.py',
     'sidecars/colab/official_cli_loopback_login.py',
+    'sidecars/colab/official_cli_remote_reauth.py',
     'sidecars/colab/sidecar.json',
   ];
   for (const req of required) {

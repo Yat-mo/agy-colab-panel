@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-export const INJECTED_SCRIPT_VERSION = '1.19.0';
+export const INJECTED_SCRIPT_VERSION = '1.20.0';
 
 export function getDevToolsPortFile() {
   if (process.env.ANTIGRAVITY_CDP_PORT_FILE) return process.env.ANTIGRAVITY_CDP_PORT_FILE;
@@ -305,6 +305,7 @@ export function buildInjectedScript(origin) {
     hasClientId: false,
     loginState: 'idle',
     authUrl: '',
+    cliReauth: { status: 'idle' },
     error: '',
     needsReauth: false,
     permPending: false,
@@ -336,6 +337,15 @@ export function buildInjectedScript(origin) {
 
   function specKey(s) {
     return \`\${s.variant}|\${s.accelerator}|\${s.shape}\`;
+  }
+
+  function isCliReauthPending() {
+    return state.cliReauth?.status === 'running' || state.cliReauth?.status === 'refreshing';
+  }
+
+  function activeAccountIsCliBroker() {
+    const active = state.accounts.find((acc) => acc.active) || null;
+    return Boolean(active?.official_cli_broker);
   }
 
   function clearActiveOverviewState() {
@@ -559,6 +569,7 @@ export function buildInjectedScript(origin) {
       if (st.keep_alive_stats && typeof st.keep_alive_stats === 'object') state.keepAliveStats = st.keep_alive_stats;
       state.loginState = st.login_state || 'idle';
       state.authUrl = st.auth_url || '';
+      if (st.cli_reauth && typeof st.cli_reauth === 'object') state.cliReauth = st.cli_reauth;
       if (st.ui_prefs) {
         if (typeof st.ui_prefs.selected_spec_key === 'string' && st.ui_prefs.selected_spec_key) {
           state.selectedSpecKey = st.ui_prefs.selected_spec_key;
@@ -792,7 +803,9 @@ export function buildInjectedScript(origin) {
               <div class="cb-row" style="justify-content:flex-end;gap:4px;">
                 \${state.authUrl && state.loginState === 'pending' ? \`<button type="button" class="cb-btn cb-btn-sm" data-action="copy-auth-url">复制链接</button>\` : ''}
                 <button type="button" class="cb-btn cb-btn-sm cb-btn-primary" data-action="login" \${state.loginState === 'pending' ? 'disabled' : ''}>
-                  \${state.loginState === 'pending' ? '等待浏览器授权...' : '重新授权'}
+                  \${state.loginState === 'pending'
+                    ? (isCliReauthPending() ? '请在 Terminal 授权...' : '等待浏览器授权...')
+                    : (activeAccountIsCliBroker() ? '在 Terminal 重新授权' : '重新授权')}
                 </button>
               </div>
             \` : ''}
@@ -920,13 +933,15 @@ export function buildInjectedScript(origin) {
           \` : \`
             <div class="cb-muted" style="font-size:10.5px;line-height:1.45;">
               \${state.loginState === 'pending'
-                ? '正在等待浏览器完成 Google 授权...'
+                ? (isCliReauthPending()
+                  ? (state.cliReauth?.status === 'refreshing' ? '官方 CLI 已保存，正在验证并更新面板账号...' : '请在本机 Terminal 完成官方授权；授权码不会发送到面板')
+                  : '正在等待浏览器完成 Google 授权...')
                 : '请前往侧边「Colab 算力面板」配置凭证、登录或管理多账号'}
             </div>
           \`}
           \${(state.loginState === 'pending') ? \`
             <div class="cb-row" style="font-size:10.5px;flex-wrap:wrap;gap:4px;justify-content:flex-end;">
-              \${state.authUrl ? '<button type="button" class="cb-btn cb-btn-sm" data-action="copy-auth-url">复制链接</button>' : ''}
+              \${state.authUrl && !isCliReauthPending() ? '<button type="button" class="cb-btn cb-btn-sm" data-action="copy-auth-url">复制链接</button>' : ''}
               <button type="button" class="cb-btn cb-btn-sm cb-btn-danger" data-action="cancel-auth">取消授权</button>
             </div>
           \` : ''}
@@ -1212,6 +1227,7 @@ export function buildInjectedScript(origin) {
         return;
       }
       const reqId = ++switchReqSeq;
+      const previousActive = state.activeAccount;
       const picked = (state.accounts || []).find((a) => a.id === targetId);
       if (picked) {
         state.activeAccount = { id: picked.id, email: picked.email, label: picked.label };
@@ -1235,6 +1251,7 @@ export function buildInjectedScript(origin) {
         .catch((err) => {
           if (reqId !== switchReqSeq) return;
           state.loading = false;
+          state.activeAccount = previousActive;
           state.error = err.message || String(err);
           render();
         });
@@ -1283,13 +1300,26 @@ export function buildInjectedScript(origin) {
           btn.disabled = false;
         });
     } else if (action === 'cancel-auth') {
-      callHost('auth.cancel').finally(() => {
-        clearTimeout(authPollTimer);
-        state.loginState = 'idle';
-        state.authUrl = '';
-        showToast('已取消授权');
-        render();
-      });
+      callHost('auth.cancel')
+        .then((res) => {
+          if (res?.ok === false) throw new Error(res.error || '取消失败');
+          clearTimeout(authPollTimer);
+          if (res.status === 'cancelled') {
+            state.loginState = 'idle';
+            state.authUrl = '';
+            state.cliReauth = { status: 'idle' };
+            showToast('已取消授权');
+          } else {
+            showToast(res.status === 'success' ? '重新授权已完成' : '授权状态已更新');
+          }
+          render();
+          void syncAll({ refreshOverview: res.status === 'success', silent: true });
+        })
+        .catch((err) => {
+          state.error = err.message || String(err);
+          render();
+          void syncAll({ refreshOverview: false, silent: true });
+        });
     } else if (action === 'login') {
       state.error = '';
       state.loginState = 'pending';
@@ -1300,6 +1330,15 @@ export function buildInjectedScript(origin) {
       })
         .then((res) => {
           if (res.ok === false) throw new Error(res.error || '登录失败');
+          if (res.status === 'cancelled') {
+            state.loginState = 'idle';
+            state.authUrl = '';
+            state.cliReauth = { status: 'idle' };
+            showToast('已取消授权');
+            render();
+            return;
+          }
+          if (res.cli_reauth && typeof res.cli_reauth === 'object') state.cliReauth = res.cli_reauth;
           if (res.auth_url) state.authUrl = res.auth_url;
           render();
           clearTimeout(authPollTimer);
@@ -1405,6 +1444,7 @@ export function buildInjectedScript(origin) {
     const nextActiveId = state.activeAccount?.id || '';
     if (typeof snap.login_state === 'string') state.loginState = snap.login_state;
     if (typeof snap.auth_url === 'string') state.authUrl = snap.auth_url;
+    if (snap.cli_reauth && typeof snap.cli_reauth === 'object') state.cliReauth = snap.cli_reauth;
     if (typeof snap.keep_alive_enabled === 'boolean') state.keepAliveEnabled = snap.keep_alive_enabled;
     if (snap.keep_alive_stats && typeof snap.keep_alive_stats === 'object') state.keepAliveStats = snap.keep_alive_stats;
     if (snap.ui_prefs) {

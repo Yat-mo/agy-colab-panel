@@ -108,7 +108,14 @@ def colab_error_reason(response):
     return ""
 
 
-def validate_credentials(credentials, authorized_session_class, quota_project):
+def validate_credentials(
+    credentials,
+    authorized_session_class,
+    quota_project,
+    *,
+    userinfo_url=None,
+    colab_url=None,
+):
     granted_scopes = getattr(credentials, "granted_scopes", None)
     scopes = set(granted_scopes) if granted_scopes is not None else set(getattr(credentials, "scopes", None) or [])
     required = {
@@ -120,11 +127,11 @@ def validate_credentials(credentials, authorized_session_class, quota_project):
     if not getattr(credentials, "refresh_token", None):
         raise LoopbackError("NO_REFRESH_TOKEN")
 
-    userinfo_url = validation_endpoint(
+    userinfo_url = userinfo_url or validation_endpoint(
         "COLAB_LOOPBACK_USERINFO_URL",
         "https://openidconnect.googleapis.com/v1/userinfo",
     )
-    colab_url = validation_endpoint(
+    colab_url = colab_url or validation_endpoint(
         "COLAB_LOOPBACK_COLAB_URL",
         "https://colaboratory.googleapis.com/v1beta/subscription",
     )
@@ -164,6 +171,7 @@ def validate_credentials(credentials, authorized_session_class, quota_project):
         raise LoopbackError("COLAB_PERMISSION_DENIED") from exc
     if not isinstance(payload, dict):
         raise LoopbackError("COLAB_PERMISSION_DENIED")
+    return email.strip().lower()
 
 
 def map_flow_error(error):

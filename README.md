@@ -2,7 +2,7 @@
 
 基于 Antigravity 2.0 官方 UI Extension（Sidecar）规范编写。插件主体零 `npm install` 依赖，直接复用 Antigravity 内置 Node.js 与 `sidecar_sdk`；一条命令 Loopback 登录另需官方 `google-colab-cli`／Python 环境。默认支持在**原生插件窗口**完整使用（无需 `DevToolsActivePort`），同时提供**一键「概览嵌入」开关**、**免 TUN 独立代理（含外部智能退让）**、**4 分钟独立后台保活**、**内置 AI MCP 抢算力接管**以及**一键热更新**。
 
-当前增强版为 **v1.7.1**，位于 `main` 分支，新增一条命令 Loopback 登录（PKCE、state 与 quota project）、官方 CLI Token Broker 自动续期（面板不保存 refresh token）、quota project 持久化及重定向防泄漏。已通过 **90 项测试**，并完成真实 Google 登录、keyring 写入、面板导入、broker 强制续期和重启后 sidecar 认证验证。
+当前增强版为 **v1.8.0**，位于 `main` 分支。新增官方 CLI broker 账号的面板「重新授权」直接启动官方 CLI remote flow（macOS Terminal），并保留一条命令 Loopback 登录、Token Broker 自动续期、quota project 持久化及重定向防泄漏。已通过 **136 项完整合成回归**及 dry-run 打包；既有 Loopback／导入／broker 的真实 Google 验证保留，v1.8.0 的 Terminal 按钮端到端需在安装后另行验证。
 
 ![Colab 算力面板界面预览](assets/preview.png)
 
@@ -48,7 +48,7 @@
 
 ## 安装方式
 
-### 方式一：下载 main 分支压缩包（推荐体验 v1.7.1）
+### 方式一：下载 main 分支压缩包（推荐体验 v1.8.0）
 下载 [main 分支 ZIP](https://github.com/Yat-mo/agy-colab-panel/archive/refs/heads/main.zip)，解压后将解压出的文件夹重命名为 `agy-colab-panel`，再复制到：
 - macOS／Linux：`~/.gemini/config/plugins/agy-colab-panel`
 - Windows：`%USERPROFILE%\.gemini\config\plugins\agy-colab-panel`
@@ -64,7 +64,7 @@ Windows PowerShell：
 git clone --branch main https://github.com/Yat-mo/agy-colab-panel.git "$env:USERPROFILE\.gemini\config\plugins\agy-colab-panel"
 ```
 
-> 上游 `cyscjl/agy-colab-panel` 的 `main` 分支和 Release 可能仍是旧版。使用 Loopback 登录、Token Broker 等增强功能前，请确认 `plugin.json` 中的版本为 **1.7.1**。
+> 上游 `cyscjl/agy-colab-panel` 的 `main` 分支和 Release 可能仍是旧版。使用 Loopback 登录、Token Broker、面板 CLI 重新授权等增强功能前，请确认 `plugin.json` 中的版本为 **1.8.0**。
 
 ## 启用与打开
 1. **重启 Antigravity**，让客户端扫描新插件目录与内置 MCP 服务。
@@ -154,6 +154,18 @@ node colab-login.mjs \
 
 **使用限制：** 官方 CLI 自身的独立命令不会遵守面板的 broker 锁。不要让直接的 `colab` 登录／刷新命令与面板 broker 同时操作同一把钥匙串，每次只允许一个认证写入方，避免官方 keyring 的读取—刷新—写回发生竞态。
 
+### 面板「重新授权」使用官方 CLI（v1.8.0，macOS）
+
+对 `google-colab-cli-broker` 账号，主面板、账号管理及右侧 Overview 的「重新授权」会启动本机 **macOS Terminal**，运行官方 `google-colab-cli` 的 `_run_remote_flow`。请在 Terminal 打开 Google 授权链接，并把授权码**只贴回该 Terminal**；面板不需要也不会读取授权码，也不再要求 `client_secret.json`。
+
+1. 点击前必须已有有效的 quota project，以及宿主注入的 `ANTIGRAVITY_SIDECAR_UI_TOKEN`；缺失任一项都会 fail closed，不启动 Terminal。
+2. 官方 remote flow 返回新 credential 后，helper 先检查必要 scopes、refresh token，并通过固定的 Google userinfo 和 Colab 只读 endpoint 验证；userinfo 邮箱必须与目标账号完全一致。**全部通过后才覆盖官方 keyring**，验证地址不会被 `COLAB_LOOPBACK_*` 等环境变量改向。
+3. 官方 `_save_token_to_keyring` 后还会读回并比较 credential，确认一致后才写入无凭据的 `success` 状态文件。面板随后复用现有 broker 再次验证邮箱一致性和 Colab 权限，再更新短期 access token；refresh token 和 client secret 仍不进入面板。
+4. 每次点击使用随机 `.cli-reauth-*` 目录（`0700`）和 allow-list 状态文件（`0600`）。Python 启动后先写 `pid/lstart/executable` 身份文件，AppleScript 等待该文件才确认启动；取消时比较同一 PID 的启动时间和可执行文件，**不做命令行子串匹配**，PID 重用也不会被误杀。确认原进程退出后才清理目录，无法确认则保留现场。pending-start 也可取消，切号、改名、移除会检查该窗口。前端按 `cancelled`／`success`／`error` 分别展示，success 先于 cancel 不会误报取消。既有刷新先等待完成，旧 callback 按 generation 失效。
+5. 首版仅支持 macOS Terminal；其他平台静态拒绝该按钮流程，仍可使用上方终端命令完成官方登录和 `node import-official-cli.mjs` 导入。
+
+这里仍然**没有网页 credential／authorization-code／import HTTP 路由**。按钮只负责启动本机 Terminal 和监控本机状态文件，不是把 credential 通过网页传回侧栏。取消与外部 keyring 写入无法组成单一原子事务，因此代码在保存前后均检查取消状态，并在取消时确认 helper 进程退出，面板绝不导入已取消会话；这一点不伪装成绝对原子性。实现与验证边界见 [面板 CLI 重新授权决策记录](docs/decisions/2026-12-19-panel-official-cli-reauth.md)。
+
 这是第三方适配，不是 Google 官方插件功能。Helper 为避免交互登录而封装官方当前的私有 `_run_remote_flow`，官方 CLI 版本变化后需要重新审查。当前已完成合成凭据测试，**真实 Google 账号、真实钥匙串和 Antigravity 宿主端到端仍未验证**。实现取舍见 [broker 决策记录](docs/decisions/2026-12-19-official-cli-token-broker.md) 和 [安全验收记录](docs/decisions/2026-12-18-security-review-and-cli-pivot.md)。
 
 ## 常见问题排查（FAQ）
@@ -181,6 +193,10 @@ node colab-login.mjs \
 ## 更新日志
 
 完整版本记录见 [CHANGELOG.md](CHANGELOG.md)。
+
+### v1.8.0
+- **官方 CLI broker 账号面板重新授权改用官方 CLI remote flow**：macOS Terminal 输入授权码，新 credential 预验证通过后才写 keyring，面板再经现有 broker 读取和更新；不新增 HTTP credential/import 路由。
+- **补齐竞态与前端校验**：broker 抽屉不再误要求 `client_secret.json`；重新授权期间阻止后台刷新、切号、改名及另一套 OAuth，quota project 在整次流程中固定。
 
 ### v1.7.1
 - **补齐 quota project 闭环**：`--quota-project`／`COLAB_QUOTA_PROJECT` 在浏览器或读取 keyring 前验证并持久化项目；Loopback 预验证、导入、broker 续期及统一 proxy 的 Colab 请求携带 `x-goog-user-project`，含项目的请求禁止跨源重定向，修复真实 `403 SERVICE_DISABLED`。

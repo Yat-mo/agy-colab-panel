@@ -19,6 +19,13 @@ import {
 } from './accounts.mjs';
 import { resolvePanelDataDir } from './data-dir.mjs';
 import { refreshOfficialCliBrokerAccount } from './official-colab-cli-auth.mjs';
+import {
+  OfficialCliReauthError,
+  OFFICIAL_CLI_REAUTH_FLOW,
+  applyCliReauthOutcomeToAuthState,
+  createCliReauthPendingStarts,
+  createOfficialCliReauthManager,
+} from './official-cli-reauth.mjs';
 import { getDevToolsPortFile, startNativeOverviewIntegration } from './native-overview.mjs';
 import { inspectOverviewShortcuts, setOverviewShortcutsEnabled } from './overview-launcher.mjs';
 import {
@@ -258,6 +265,8 @@ const authState = {
   authUrl: '',
   server: null,
 };
+let oauthFlowGeneration = 0;
+const cliReauthPendingStarts = createCliReauthPendingStarts();
 
 function stopPendingOAuthServer(targetServer = null) {
   const srv = targetServer || authState.server;
@@ -269,6 +278,48 @@ function stopPendingOAuthServer(targetServer = null) {
     srv.close();
     srv.closeIdleConnections?.();
   } catch {}
+}
+
+const cliReauth = createOfficialCliReauthManager({
+  accountStore,
+  quotaProjectId: () => loadConfig().quota_project_id,
+  proxyFetch,
+  onEvent: (outcome) => {
+    const active = getActiveAccount();
+    if (!active || active.id !== outcome.accountId) {
+      notifyStateChanged();
+      return;
+    }
+    if (outcome.status === 'success') {
+      authState.status = 'idle';
+      authState.error = '';
+      authState.authUrl = '';
+      getOverviewPayload({ manual: true, accountId: outcome.accountId }).catch(() => {});
+    } else if (outcome.status === 'error') {
+      authState.status = 'error';
+      authState.error = outcome.error || '官方 CLI 重新授权失败。';
+      authState.authUrl = '';
+    } else if (outcome.status === 'cancelled') {
+      authState.status = 'idle';
+      authState.error = '';
+      authState.authUrl = '';
+    }
+    notifyStateChanged();
+  },
+});
+
+function getCliReauthPayload() {
+  return cliReauth.status();
+}
+
+function applyCliReauthToLoginState(payload) {
+  const reauth = payload?.cli_reauth || getCliReauthPayload();
+  const active = getActiveAccount();
+  return applyCliReauthOutcomeToAuthState(authState, reauth, {
+    panelFlowActive: Boolean(authState.server),
+    belongsToActiveAccount: Boolean(active && reauth.accountId === active.id),
+    reset: () => cliReauth.reset(),
+  });
 }
 
 async function fetchGoogleUserEmail(accessToken, idToken = '') {
@@ -348,6 +399,7 @@ async function startOAuthFlow(options = {}) {
   const customLabel = typeof options.label === 'string' ? options.label.trim() : '';
   const openBrowser = options.open_browser !== false;
 
+  const flowGeneration = ++oauthFlowGeneration;
   stopPendingOAuthServer();
   authState.status = 'pending';
   authState.error = '';
@@ -372,6 +424,10 @@ async function startOAuthFlow(options = {}) {
     const server = http.createServer(async (req, res) => {
       try {
         const reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
+        if (flowGeneration !== oauthFlowGeneration) {
+          sendHtml(res, 409, '<body style="background:#000;color:#f4f4f6;font-family:sans-serif;padding:32px">此授权流程已失效，请返回面板查看当前流程。</body>');
+          return;
+        }
         if (reqUrl.pathname !== '/callback') {
           if (!res.writableEnded) {
             res.writeHead(404, { Connection: 'close' });
@@ -427,6 +483,11 @@ async function startOAuthFlow(options = {}) {
             : '') ||
           (req.headers.host ? `http://${req.headers.host}/callback` : '');
 
+        const isStaleFlow = () => flowGeneration !== oauthFlowGeneration;
+        const staleFlowResult = () => ({
+          status: 409,
+          html: '<body style="background:#000;color:#f4f4f6;font-family:sans-serif;padding:32px">此授权流程已失效，不会写入账号。</body>',
+        });
         callbackResultPromise = (async () => {
           try {
             if (!redirectUri) {
@@ -450,6 +511,7 @@ async function startOAuthFlow(options = {}) {
               body: form.toString(),
             });
             const tokenJson = await tokenRes.json();
+            if (isStaleFlow()) return staleFlowResult();
 
             if (!tokenRes.ok || !tokenJson.access_token) {
               throw new Error(tokenJson.error_description || tokenJson.error || '换取访问令牌失败');
@@ -463,16 +525,8 @@ async function startOAuthFlow(options = {}) {
               );
             }
 
-            // 若全局尚未配置默认 OAuth 凭证，首次通过独立 JSON 授权成功后同步写入默认配置，方便后续复用
-            if (saveCustomOAuth && !cfg.client_id) {
-              saveConfig({
-                client_id: oauthClientId,
-                client_secret: oauthClientSecret,
-                ...(oauthQuotaProjectId && !cfg.quota_project_id ? { quota_project_id: oauthQuotaProjectId } : {}),
-              });
-            }
-
             const email = (await fetchGoogleUserEmail(tokenJson.access_token, tokenJson.id_token)) || loginHint.toLowerCase();
+            if (isStaleFlow()) return staleFlowResult();
             const accountId = email || `account-${Date.now()}`;
             const accPayload = {
               id: accountId,
@@ -498,6 +552,16 @@ async function startOAuthFlow(options = {}) {
               accPayload.quota_project_id = oauthQuotaProjectId;
             }
 
+            if (isStaleFlow()) return staleFlowResult();
+            // All side effects stay after the final generation check and before
+            // the next await, so a stale callback cannot partially save config.
+            if (saveCustomOAuth && !cfg.client_id) {
+              saveConfig({
+                client_id: oauthClientId,
+                client_secret: oauthClientSecret,
+                ...(oauthQuotaProjectId && !cfg.quota_project_id ? { quota_project_id: oauthQuotaProjectId } : {}),
+              });
+            }
             const savedAcc = upsertAccount(accPayload, { setActive: true });
             const rt = getAccountRuntime(savedAcc.id);
             rt.lastPermOrAuthError = false;
@@ -519,6 +583,7 @@ async function startOAuthFlow(options = {}) {
                 '<p style="color:#8b8b94">现在可以关闭此标签页，返回 Antigravity 插件面板。</p></body>',
             };
           } catch (e) {
+            if (isStaleFlow()) return staleFlowResult();
             authState.status = 'error';
             authState.error = String(e?.message || e);
             logSidecar('error', 'oauth', `authorization callback failed: ${authState.error}`);
@@ -534,6 +599,10 @@ async function startOAuthFlow(options = {}) {
         sendHtml(res, result.status, result.html);
         setTimeout(() => stopPendingOAuthServer(server), 400).unref();
       } catch (e) {
+        if (flowGeneration !== oauthFlowGeneration) {
+          sendHtml(res, 409, '<body style="background:#000;color:#f4f4f6;font-family:sans-serif;padding:32px">此授权流程已失效。</body>');
+          return;
+        }
         authState.status = 'error';
         authState.error = String(e?.message || e);
         logSidecar('error', 'oauth', `callback server error: ${authState.error}`);
@@ -635,6 +704,7 @@ async function getValidAccessToken(accountHintOrOpts = null, maybeOpts = {}) {
   if (!token || (!token.access_token && !token.refresh_token && !isOfficialCliBrokerAccount(token))) return null;
 
   const rt = getAccountRuntime(token.id);
+  if (cliReauth.isAccountActive(token.id) || cliReauthPendingStarts.has(String(token.id).trim().toLowerCase())) return null;
   const notExpired = isAccessTokenUnexpired(token);
   if (!forceRefresh && notExpired) {
     return token.access_token;
@@ -1475,6 +1545,7 @@ function buildAccountsSummary(store = loadAccountsStore()) {
       label: acc.label || deriveAccountLabel(acc.email),
       active: acc.id === activeId,
       authenticated: usable,
+      official_cli_broker: isOfficialCliBrokerAccount(acc),
       has_balance_scope: String(acc.scope || '').includes('userinfo.email'),
       has_custom_oauth: Boolean(acc.client_id),
       client_id_preview: acc.client_id ? `${acc.client_id.slice(0, 14)}...` : '',
@@ -1546,6 +1617,7 @@ function buildSyncSnapshot() {
   const active = getActiveAccount(store);
   const rt = active ? getAccountRuntime(active.id) : null;
   const hasUsableToken = hasUsableAccountToken(active);
+  const cliReauthState = applyCliReauthToLoginState();
   return {
     ok: true,
     version: syncVersion,
@@ -1560,6 +1632,7 @@ function buildSyncSnapshot() {
     login_state: authState.status,
     login_error: authState.error,
     auth_url: authState.status === 'pending' ? authState.authUrl : '',
+    cli_reauth: cliReauthState,
     keep_alive_enabled: keepAliveEnabled,
     keep_alive_stats: keepAliveStats,
     overview: rt?.lastOverviewSnapshot || null,
@@ -1585,6 +1658,7 @@ async function getStatusPayload() {
   const store = loadAccountsStore();
   const active = getActiveAccount(store);
   const token = active ? await getValidAccessToken(active.id) : null;
+  const cliReauthState = applyCliReauthToLoginState();
   return {
     ok: true,
     authenticated: Boolean(token),
@@ -1598,6 +1672,7 @@ async function getStatusPayload() {
     login_state: authState.status,
     login_error: authState.error,
     auth_url: authState.status === 'pending' ? authState.authUrl : '',
+    cli_reauth: cliReauthState,
     keep_alive_enabled: keepAliveEnabled,
     keep_alive_stats: keepAliveStats,
     ui_prefs: uiPrefs,
@@ -1924,25 +1999,116 @@ const apiHandlers = {
     return { ok: true, quota_project_id: next.quota_project_id, has_client_id: Boolean(next.client_id) };
   },
   async 'auth.login'(data = {}) {
+    let target = null;
     try {
+      target = data?.account_id || data?.account
+        ? resolveAccount(data.account_id || data.account)
+        : getActiveAccount();
+      if (target && isOfficialCliBrokerAccount(target)) {
+        const targetKey = String(target.id).trim().toLowerCase();
+        const currentReauth = cliReauth.status();
+        if (currentReauth.status === 'running' || currentReauth.status === 'refreshing') {
+          return { ok: false, error: '官方 CLI 重新授权进行中，请先完成或取消。' };
+        }
+        if (cliReauthPendingStarts.has(targetKey)) {
+          return { ok: false, error: '该账号的官方 CLI 重新授权正在启动，请稍候。' };
+        }
+        const panelFlowActive = Boolean(authState.server) ||
+          (authState.status === 'pending' && !cliReauth.isAccountActive(target.id));
+        if (panelFlowActive) {
+          return { ok: false, error: '另有浏览器 OAuth 正在进行，请先完成或取消，再启动官方 CLI 重新授权。' };
+        }
+        const pendingStart = cliReauthPendingStarts.begin(targetKey);
+        try {
+          const runtime = getAccountRuntime(target.id);
+          if (runtime.refreshInFlight) await runtime.refreshInFlight.catch(() => {});
+          if (pendingStart.cancelled) {
+            return {
+              ok: true,
+              status: 'cancelled',
+              flow: OFFICIAL_CLI_REAUTH_FLOW,
+              cli_reauth: { status: 'cancelled', accountId: target.id },
+            };
+          }
+          oauthFlowGeneration += 1;
+          stopPendingOAuthServer();
+          if (getActiveAccount()?.id === target.id) {
+            authState.status = 'idle';
+            authState.error = '';
+            authState.authUrl = '';
+          }
+          const started = cliReauth.start({ accountId: target.id });
+          if (getActiveAccount()?.id === target.id) {
+            applyCliReauthToLoginState({ cli_reauth: started });
+          }
+          notifyStateChanged();
+          return {
+            ok: true,
+            status: 'pending',
+            flow: OFFICIAL_CLI_REAUTH_FLOW,
+            cli_reauth: started,
+          };
+        } finally {
+          cliReauthPendingStarts.delete(targetKey);
+        }
+      }
+      if (String(data?.oauth_mode || '').trim().toLowerCase() === 'cli') {
+        return { ok: false, error: '目标账号不是官方 CLI broker 账号，不能使用 CLI 重新授权。' };
+      }
+      if (cliReauthPendingStarts.size > 0) {
+        return { ok: false, error: '官方 CLI 重新授权正在启动，请稍候再启动其他登录流程。' };
+      }
+      const reauthStatus = cliReauth.status();
+      if (reauthStatus.status === 'running' || reauthStatus.status === 'refreshing') {
+        return { ok: false, error: '官方 CLI 重新授权进行中，请先完成或取消，再启动其他登录流程。' };
+      }
+      cliReauth.reset();
       const { authUrl } = await startOAuthFlow(data || {});
       notifyStateChanged();
       return { ok: true, status: 'pending', auth_url: authUrl };
     } catch (err) {
+      if (err instanceof OfficialCliReauthError) {
+        if (target && getActiveAccount()?.id === target.id) {
+          authState.status = 'error';
+          authState.error = err.message;
+          authState.authUrl = '';
+          notifyStateChanged();
+        }
+        return { ok: false, error: err.message, code: err.code };
+      }
       return { ok: false, error: err.message || String(err) };
     }
   },
   async 'auth.cancel'() {
+    oauthFlowGeneration += 1;
+    const pendingCancelCount = cliReauthPendingStarts.cancelAll();
+    const reauthStatus = getCliReauthPayload();
+    if (reauthStatus.status === 'running' || reauthStatus.status === 'refreshing') {
+      const cancelled = await cliReauth.cancel();
+      applyCliReauthToLoginState({ cli_reauth: getCliReauthPayload() });
+      notifyStateChanged();
+      return { ...cancelled, cli_reauth: getCliReauthPayload() };
+    }
     stopPendingOAuthServer();
     authState.status = 'idle';
     authState.error = '';
     authState.authUrl = '';
     notifyStateChanged();
-    return { ok: true };
+    return { ok: true, status: 'cancelled', pending_start: pendingCancelCount > 0 };
   },
   async 'auth.logout'(data = {}) {
     const rawHint = data?.account_id || data?.account || null;
     const explicitHint = String(rawHint || '').trim();
+    const target = explicitHint ? resolveAccount(explicitHint) : getActiveAccount();
+    oauthFlowGeneration += 1;
+    if (target) cliReauthPendingStarts.cancel(target.id);
+    if (target && cliReauth.isAccountActive(target.id)) {
+      const cancelled = await cliReauth.cancel();
+      if (cancelled.ok === false) {
+        return { ok: false, error: cancelled.error || '无法确认 CLI helper 已退出，未移除账号。' };
+      }
+      applyCliReauthToLoginState({ cli_reauth: getCliReauthPayload() });
+    }
     const { removed, store } = removeAccount(explicitHint || null);
     if (explicitHint && !removed) {
       return { ok: false, error: `未找到目标账号: ${explicitHint}` };
@@ -1975,6 +2141,9 @@ const apiHandlers = {
     if (!hint) {
       return { ok: false, error: '请指定目标账号' };
     }
+    if (cliReauthPendingStarts.size > 0 || cliReauth.status().status === 'running' || cliReauth.status().status === 'refreshing') {
+      return { ok: false, error: '官方 CLI 重新授权进行中，请先完成或取消，再切换账号。' };
+    }
     const switched = setActiveAccount(hint);
     if (!switched) {
       return { ok: false, error: `未找到目标账号: ${hint}` };
@@ -2001,6 +2170,9 @@ const apiHandlers = {
     const store = loadAccountsStore();
     const target = resolveAccount(hint, store);
     if (!target) return { ok: false, error: `未找到目标账号: ${hint}` };
+    if (cliReauthPendingStarts.has(target.id) || cliReauth.isAccountActive(target.id)) {
+      return { ok: false, error: '该账号正在通过官方 CLI 重新授权，请先完成或取消，再修改别名。' };
+    }
     upsertAccount({ ...target, label: newLabel }, { setActive: false });
     notifyStateChanged();
     const fresh = loadAccountsStore();
@@ -2378,7 +2550,7 @@ const stopBackgroundKeepAlive = startBackgroundKeepAliveLoop();
 for (const sig of ['SIGINT', 'SIGTERM']) {
   process.on(sig, async () => {
     stopBackgroundKeepAlive();
-    await stopOverviewIfRunning();
+    await Promise.allSettled([cliReauth.shutdown(), stopOverviewIfRunning()]);
     process.exit(0);
   });
 }

@@ -1,6 +1,8 @@
 # 2026-12-18 安全验收与方案调整
 
 > 后续记录：第二轮验收仍发现 refresh-token 轮换所有权与写入协调问题。最终范围已进一步收窄为“只导入短期 access token、不复制 refresh token、到期重导”，见 `2026-12-18-official-google-colab-cli-oauth2-import.md`。以下保留初版与终端版的审阅历史，不代表最终实现仍复制 refresh token。
+>
+> v1.8.0 用户明确要求面板按钮后，仅允许“启动本机 Terminal＋监控无凭据状态文件”的有限例外；**禁止网页 credential／authorization-code／import HTTP 路由的结论不变**。完整边界见 `2026-12-19-panel-official-cli-reauth.md`。
 
 ## 初版结论
 

@@ -1011,16 +1011,18 @@ test('ordinary panel OAuth marks its own auth source instead of retaining the im
   assert.match(payload, /token_uri: OAUTH_TOKEN_URL/);
 });
 
-test('web import route, handler, files, and UI button are absent; index is identical to HEAD', async () => {
-  const { execFileSync } = await import('node:child_process');
+test('web credential import routes and files stay absent; UI only adds local Terminal reauth', () => {
   const main = fs.readFileSync(path.join(ROOT, 'sidecars/colab/main.mjs'), 'utf8');
   const html = fs.readFileSync(path.join(ROOT, 'sidecars/colab/index.html'), 'utf8');
-  const headHtml = execFileSync('git', ['show', 'HEAD:sidecars/colab/index.html'], { cwd: ROOT, encoding: 'utf8' });
-  assert.equal(html, headHtml.replaceAll('agy-colab-panel-sniper', 'agy-colab-panel'));
   assert.equal(main.includes('import-official-cli'), false);
   assert.equal(main.includes('importOfficialCli'), false);
   assert.equal(main.includes('auth-route'), false);
+  assert.equal(/app\.api\([^\n]*(?:credential|import|code|token)/i.test(main), false);
   assert.equal(html.includes('/api/auth/import-official-cli'), false);
   assert.equal(fs.existsSync(path.join(ROOT, 'sidecars/colab/auth-route.mjs')), false);
   assert.equal(fs.existsSync(path.join(ROOT, 'tests/auth-route.test.mjs')), false);
+  // The user explicitly requested a panel button in v1.8.0. It may launch a
+  // local Terminal, but must not become an HTTP credential/import channel.
+  assert.match(html, /state\.addAccountMode = 'cli'/);
+  assert.match(html, /授权码只在 Terminal 输入/);
 });
