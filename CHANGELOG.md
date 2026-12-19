@@ -2,6 +2,18 @@
 
 All notable changes to `agy-colab-panel` are documented in this file.
 
+## [1.9.1] - 2026-12-19
+
+### Fixed
+- **「官方 CLI 登录」点了没反应**：Antigravity 插件 webview 会静默吞掉 `window.confirm`（不弹窗、直接返回 `false`），1.9.0 的覆盖确认因此永远被判为「取消」，guest 登录和添加账号的 CLI 入口都卡在确认这一步、不会发出 `/api/auth/login`。主面板改用内置 DOM 确认弹层（`panelConfirm`，Promise<boolean>，支持 Esc／点遮罩取消），确认后才带 `confirm_replace_cli=true`。
+- 右侧「概览」面板无法承载覆盖全域 credential 的二次确认，cli-new 入口改为引导回侧栏「Colab 算力面板」完成确认，不再依赖宿主导窗；概览注入脚本版本递增至 `1.21.0`。
+
+### Added
+- `tests/panel-dialogs.test.mjs`：静态回归，禁止面板源码再出现 `window.confirm`，并校验确认弹层、两处 `panelConfirm` 调用点与 `confirm_replace_cli` 强制确认仍在。
+
+### 验证边界
+- `npm run check`、`node --test`（149 项）全过；真实 Terminal／Google 授权仍由用户在 Terminal 完成。
+
 ## [1.9.0] - 2026-12-19
 
 ### Added

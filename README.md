@@ -2,7 +2,7 @@
 
 基于 Antigravity 2.0 官方 UI Extension（Sidecar）规范编写。插件主体零 `npm install` 依赖，直接复用 Antigravity 内置 Node.js 与 `sidecar_sdk`；一条命令 Loopback 登录另需官方 `google-colab-cli`／Python 环境。默认支持在**原生插件窗口**完整使用（无需 `DevToolsActivePort`），同时提供**一键「概览嵌入」开关**、**免 TUN 独立代理（含外部智能退让）**、**4 分钟独立后台保活**、**内置 AI MCP 抢算力接管**以及**一键热更新**。
 
-当前增强版为 **v1.9.0**，位于 `main` 分支。新增 guest／添加账号页的「官方 CLI 登录」入口、全域 credential 覆盖确认，以及有 5 分钟速率限制的 early-401 强制刷新保护；同时保留 broker 账号 Terminal 重登、一条命令 Loopback 登录、Token Broker 自动续期、quota project 持久化及重定向防泄漏。已通过 **146 项完整合成回归**及 dry-run 打包；真实 Terminal／Google 授权端到端仍待用户操作验证。
+当前增强版为 **v1.9.1**，位于 `main` 分支。新增 guest／添加账号页的「官方 CLI 登录」入口、全域 credential 覆盖确认，以及有 5 分钟速率限制的 early-401 强制刷新保护；同时保留 broker 账号 Terminal 重登、一条命令 Loopback 登录、Token Broker 自动续期、quota project 持久化及重定向防泄漏。已通过 **149 项完整合成回归**及 dry-run 打包；真实 Terminal／Google 授权端到端仍待用户操作验证。
 
 ![Colab 算力面板界面预览](assets/preview.png)
 
@@ -48,7 +48,7 @@
 
 ## 安装方式
 
-### 方式一：下载 main 分支压缩包（推荐体验 v1.9.0）
+### 方式一：下载 main 分支压缩包（推荐体验 v1.9.1）
 下载 [main 分支 ZIP](https://github.com/Yat-mo/agy-colab-panel/archive/refs/heads/main.zip)，解压后将解压出的文件夹重命名为 `agy-colab-panel`，再复制到：
 - macOS／Linux：`~/.gemini/config/plugins/agy-colab-panel`
 - Windows：`%USERPROFILE%\.gemini\config\plugins\agy-colab-panel`
@@ -64,7 +64,7 @@ Windows PowerShell：
 git clone --branch main https://github.com/Yat-mo/agy-colab-panel.git "$env:USERPROFILE\.gemini\config\plugins\agy-colab-panel"
 ```
 
-> 上游 `cyscjl/agy-colab-panel` 的 `main` 分支和 Release 可能仍是旧版。使用 Loopback 登录、Token Broker、guest CLI 登录、面板 CLI 重新授权等增强功能前，请确认 `plugin.json` 中的版本为 **1.9.0**。
+> 上游 `cyscjl/agy-colab-panel` 的 `main` 分支和 Release 可能仍是旧版。使用 Loopback 登录、Token Broker、guest CLI 登录、面板 CLI 重新授权等增强功能前，请确认 `plugin.json` 中的版本为 **1.9.1**。
 
 ## 启用与打开
 1. **重启 Antigravity**，让客户端扫描新插件目录与内置 MCP 服务。

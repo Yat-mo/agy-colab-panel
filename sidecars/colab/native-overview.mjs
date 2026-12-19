@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-export const INJECTED_SCRIPT_VERSION = '1.20.0';
+export const INJECTED_SCRIPT_VERSION = '1.21.0';
 
 export function getDevToolsPortFile() {
   if (process.env.ANTIGRAVITY_CDP_PORT_FILE) return process.env.ANTIGRAVITY_CDP_PORT_FILE;
@@ -1324,8 +1324,12 @@ export function buildInjectedScript(origin) {
         });
     } else if (action === 'login') {
       const cliNew = !state.hasClientId && state.officialCliAvailable;
-      if (cliNew && !window.confirm('新 CLI 登录会覆盖官方 CLI 的全域 credential，其他 broker 账号将无法同时自动续期；同邮箱的其他登录方式也会被替换。是否继续？')) {
+      if (cliNew) {
+        // 宿主 webview 会静默吞掉 window.confirm（直接返回 false），概览面板又放不下
+        // 覆盖全域 credential 的二次确认，所以统一引导回侧栏主面板完成确认。
         state.loginState = 'idle';
+        state.error = '官方 CLI 首次登录会覆盖全域 credential，请到侧栏「Colab 算力面板」确认后再登录。';
+        showToast('请到侧栏面板确认');
         render();
         return;
       }

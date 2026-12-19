@@ -891,6 +891,52 @@
       color: var(--ag-muted);
     }
 
+    /* ==================== 宿主内确认框 ====================
+       插件 webview 会静默吞掉 window.confirm（直接返回 false 且不弹窗），
+       所以凡是需要用户二次确认的动作都必须走这里的 DOM 弹层。 */
+    .confirm-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 90;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 18px;
+      background: color-mix(in srgb, #000 46%, transparent);
+      backdrop-filter: blur(2px);
+    }
+    .confirm-backdrop[hidden] {
+      display: none;
+    }
+    .confirm-card {
+      width: min(340px, 100%);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      padding: 14px;
+      border-radius: var(--radius-lg);
+      border: 1px solid var(--ag-border);
+      background: var(--ag-bg);
+      box-shadow: 0 18px 48px rgba(0, 0, 0, 0.46);
+    }
+    .confirm-title {
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--ag-fg);
+    }
+    .confirm-body {
+      font-size: 11.5px;
+      line-height: 1.62;
+      color: var(--ag-muted);
+      white-space: pre-wrap;
+    }
+    .confirm-actions {
+      display: flex;
+      justify-content: flex-end;
+      gap: 6px;
+      margin-top: 2px;
+    }
+
     /* ==================== 按钮体系 ==================== */
     .btn {
       appearance: none;
@@ -2019,6 +2065,59 @@
             el.toastEl.textContent = '';
           }, 2400);
         }
+      }
+
+      // 宿主（Antigravity 插件 webview）会静默吞掉 window.confirm（不弹窗、直接返回 false），
+      // 这里用面板内 DOM 弹层替代，Promise<boolean> 语义与 confirm 一致。
+      // 弹层 DOM 在脚本之后才解析出来，所以按需懒取，不依赖初始化顺序。
+      let confirmResolve = null;
+      let confirmHandles = null;
+
+      function confirmDom() {
+        if (confirmHandles) return confirmHandles;
+        const backdrop = document.getElementById('confirmBackdrop');
+        const title = document.getElementById('confirmTitle');
+        const body = document.getElementById('confirmBody');
+        const ok = document.getElementById('confirmOkBtn');
+        const cancel = document.getElementById('confirmCancelBtn');
+        if (!backdrop || !title || !body || !ok || !cancel) return null;
+        ok.addEventListener('click', () => settleConfirm(true));
+        cancel.addEventListener('click', () => settleConfirm(false));
+        backdrop.addEventListener('click', (event) => {
+          if (event.target === backdrop) settleConfirm(false);
+        });
+        document.addEventListener('keydown', (event) => {
+          if (event.key === 'Escape' && !backdrop.hidden) {
+            event.preventDefault();
+            settleConfirm(false);
+          }
+        });
+        confirmHandles = { backdrop, title, body, ok, cancel };
+        return confirmHandles;
+      }
+
+      function settleConfirm(value) {
+        const resolve = confirmResolve;
+        confirmResolve = null;
+        if (confirmHandles) confirmHandles.backdrop.hidden = true;
+        if (resolve) resolve(value);
+      }
+
+      function panelConfirm({ title = '确认', message = '', okText = '继续', cancelText = '取消' } = {}) {
+        const dom = confirmDom();
+        if (!dom) {
+          showToast('无法显示确认弹层，操作已取消');
+          return Promise.resolve(false);
+        }
+        if (confirmResolve) settleConfirm(false);
+        dom.title.textContent = title;
+        dom.body.textContent = message;
+        dom.ok.textContent = okText;
+        dom.cancel.textContent = cancelText;
+        dom.backdrop.hidden = false;
+        return new Promise((resolve) => {
+          confirmResolve = resolve;
+        });
       }
 
       function playBeep() {
@@ -3330,7 +3429,11 @@
         const mode = opts.oauth_mode || ((!state.hasClientId && state.officialCliAvailable) ? 'cli-new' : 'auto');
         const payload = { ...opts, oauth_mode: mode };
         if (mode === 'cli-new' && opts.confirm_replace_cli !== true) {
-          const confirmed = window.confirm('新 CLI 登录会覆盖官方 CLI 的全域 credential，其他 broker 账号将无法同时自动续期；同邮箱的其他登录方式也会被替换。是否继续？');
+          const confirmed = await panelConfirm({
+            title: '覆盖官方 CLI 凭据？',
+            message: '新 CLI 登录会覆盖官方 CLI 的全域 credential，其他 broker 账号将无法同时自动续期；同邮箱的其他登录方式也会被替换。',
+            okText: '继续登录',
+          });
           if (!confirmed) {
             state.loginState = 'idle';
             state.error = '';
@@ -3732,7 +3835,11 @@
             renderAddAccountDrawer();
             return;
           }
-          const confirmed = window.confirm('新 CLI 登录会覆盖官方 CLI 的全域 credential，其他 broker 账号将无法同时自动续期；同邮箱的其他登录方式也会被替换。是否继续？');
+          const confirmed = await panelConfirm({
+            title: '覆盖官方 CLI 凭据？',
+            message: '新 CLI 登录会覆盖官方 CLI 的全域 credential，其他 broker 账号将无法同时自动续期；同邮箱的其他登录方式也会被替换。',
+            okText: '继续登录',
+          });
           if (!confirmed) {
             state.addAccountError = '已取消，未覆盖任何 credential。';
             renderAddAccountDrawer();
@@ -4145,5 +4252,15 @@
       void bootstrap();
     })();
   </script>
+  <div class="confirm-backdrop" id="confirmBackdrop" role="dialog" aria-modal="true" aria-labelledby="confirmTitle" hidden>
+    <div class="confirm-card">
+      <div class="confirm-title" id="confirmTitle">确认</div>
+      <div class="confirm-body" id="confirmBody"></div>
+      <div class="confirm-actions">
+        <button type="button" class="btn btn-sm" id="confirmCancelBtn">取消</button>
+        <button type="button" class="btn btn-sm btn-primary" id="confirmOkBtn">继续</button>
+      </div>
+    </div>
+  </div>
 </body>
 </html>
