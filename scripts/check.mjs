@@ -82,8 +82,8 @@ if (sidecarManifest) {
 }
 
 if (mcpConfig) {
-  const srv = mcpConfig?.mcpServers?.['agy-colab-panel-sniper'];
-  assert(Boolean(srv && srv.command === 'node'), 'mcp_config.json must define mcpServers.agy-colab-panel-sniper');
+  const srv = mcpConfig?.mcpServers?.['agy-colab-panel'];
+  assert(Boolean(srv && srv.command === 'node'), 'mcp_config.json must define mcpServers.agy-colab-panel');
 }
 
 // 2. Skill frontmatter check

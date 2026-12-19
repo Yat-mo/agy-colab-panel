@@ -1,13 +1,13 @@
 ---
 name: colab-sniper
-description: Control the Colab 算力面板 (agy-colab-panel) GPU sniper queue, background keep-alive, CU balance overview, and runtime lifecycle directly from the AI via the agy-colab-panel-sniper MCP server. Use when the user asks to queue/snipe a Colab GPU (e.g. A100, L4, T4, TPU), check sniping progress, check CU balance/subscription, toggle or trigger runtime keep-alive, or release a Colab runtime.
+description: Control the Colab 算力面板 (agy-colab-panel) GPU sniper queue, background keep-alive, CU balance overview, and runtime lifecycle directly from the AI via the agy-colab-panel MCP server. Use when the user asks to queue/snipe a Colab GPU (e.g. A100, L4, T4, TPU), check sniping progress, check CU balance/subscription, toggle or trigger runtime keep-alive, or release a Colab runtime.
 ---
 
 # Colab 算力面板 AI 接管指南
 
-`agy-colab-panel` 插件通过内置 MCP 服务 `agy-colab-panel-sniper` 将算力面板的核心能力暴露给 AI，且与右侧「概览」面板共享同一份实时队列、保活调度器与 OAuth 会话。
+`agy-colab-panel` 插件通过内置 MCP 服务 `agy-colab-panel` 将算力面板的核心能力暴露给 AI，且与右侧「概览」面板共享同一份实时队列、保活调度器与 OAuth 会话。
 
-## 可用工具（MCP Server: `agy-colab-panel-sniper`）
+## 可用工具（MCP Server: `agy-colab-panel`）
 
 - **`colab_panel_overview`**：查询所有已连接账号摘要、订阅等级、精确剩余 CU 余额、活跃实例（含 GPU/RAM/空闲时长）、可用规格、后台保活统计以及抢算力实时进度（支持可选 `account` 参数）。
 - **`colab_accounts_switch`**：列出所有已配置 Colab 账号的实时余额摘要，或通过 `account`（邮箱或自定义别名）切换当前激活账号。

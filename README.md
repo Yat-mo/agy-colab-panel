@@ -6,10 +6,10 @@
 
 ## 核心功能
 
-- **OAuth 2.0 (PKCE) 一次登录、多账号切换与 Token 自动续期**：
+- **OAuth 2.0 (PKCE) 一次登录、多账号切换；普通 `panel-oauth` 及官方 CLI broker 账号支持自动续期**：
   - 安全对接 Google Colab API 与会话后端，一次授权即可获取订阅等级、精确剩余算力单元（CU）与运行中实例，Token 仅存于本机。
   - **多账号管理、独立 OAuth 与一键切换**：主面板以纵向账号卡片列表清晰展示全部账号与 `当前使用` 状态，支持为不同账号分别绑定独立 `client_secret.json` 或复用默认凭证（旧版 `token.json` 自动迁移至 `accounts.json`）；右侧「概览」顶部内置轻量下拉切号器与总 CU 汇总；4 分钟后台保活自动错峰巡检所有已登录账号实例，运行中实例统一跨账号展示并标明所属账号。
-  - Google 签发的 OAuth 令牌与实例代理凭证均约 60 分钟失效；插件后台进程会自动用 `refresh_token` 换新令牌并在巡检时拉取最新代理凭证，避免 1 小时后因凭证过期导致监控、保活和抢算力中断（凭证轮换不会回收或重启云端实例）。
+  - Google 签发的 OAuth 令牌与实例代理凭证均约 60 分钟失效；普通 `panel-oauth` 账号使用自身 `refresh_token` 自动续期，`google-colab-cli-broker` 账号则通过本地 broker 调用官方 CLI 自动续期，面板不保存 refresh token（凭证轮换不会回收或重启云端实例）。
 - **双模式原生界面（互不依赖第三方插件）**：
   - **原生插件窗口（零依赖）**：通过 Antigravity 右侧栏 **+ / ⋮ → Extensions → Colab 算力面板** 直接打开，不依赖 `DevToolsActivePort` 或 `agy-powertools`。提供清晰的剩余 CU 余额与消耗预估、RAM / GPU 显存与算力进度条、机房地区、运行时长与闲置倒计时、复制实例信息及一键释放。
   - **右侧「概览」嵌入（一键开关）**：面板内置 **概览嵌入** 拨动开关，可自动为 Antigravity 快捷方式写入或还原 `--remote-debugging-port=0` 启动参数（重启客户端后自动挂载到右侧「概览」底部）。内置**归属记录保护**：关闭时仅清理本插件修改过的快捷方式，外部（如 `agy-powertools` 或手动）已配置的参数保持原样，共存无冲突。
@@ -24,9 +24,9 @@
   - 移植零依赖 HTTP / HTTPS / SOCKS5 代理隧道引擎与 RFC 6455 WebSocket 代理隧道，覆盖 OAuth 续期、Colab API、CU 余额、实例资源监控、4 分钟内核 WebSocket 保活心跳及 GitHub 热更新，在设置页支持**一键自动检测**与**连通性测试**，保存后即时生效无需重启客户端。
   - **智能退让机制**：自动识别 `agy-powertools` 免 TUN（实时读取 `settings.json` 与进程标记）以及其他免 TUN 插件 / 启动器注入的进程代理环境变量（`HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY`）；检测到外部免 TUN 时自动退让不重复开启本插件独立代理并直接复用该代理；未检测到且未开启独立代理时自动回退操作系统代理，不可用再直连。
 
-## 内置 AI MCP 自动注入（`agy-colab-panel-sniper`）
+## 内置 AI MCP 自动注入（`agy-colab-panel`）
 
-插件通过内置 [mcp_config.json](mcp_config.json)、[mcp-server.mjs](sidecars/colab/mcp-server.mjs) 与配套 Skill [colab-sniper](skills/colab-sniper/SKILL.md)，自动向 Antigravity 对话注入 MCP 服务 `agy-colab-panel-sniper`（无需额外配置），通过本地 `bridge.json` 与面板共享同一份实时队列、保活调度器与 OAuth 会话：
+插件通过内置 [mcp_config.json](mcp_config.json)、[mcp-server.mjs](sidecars/colab/mcp-server.mjs) 与配套 Skill [colab-sniper](skills/colab-sniper/SKILL.md)，自动向 Antigravity 对话注入 MCP 服务 `agy-colab-panel`（无需额外配置），通过本地 `bridge.json` 与面板共享同一份实时队列、保活调度器与 OAuth 会话：
 
 | MCP 工具名 | 作用说明 |
 | :--- | :--- |
@@ -41,7 +41,7 @@
 
 ### 推荐搭配 Google 官方 Colab MCP
 建议同时搭配 Google 官方远程 MCP 服务使用：<a href="https://developers.google.com/colab/api/reference/mcp" target="_blank" rel="noopener noreferrer"><strong>MCP Reference: colaboratory.googleapis.com | Colab | Google for Developers</strong></a>（远程端点 `https://colaboratory.googleapis.com/mcp`）。
-- **职责互补**：本插件（含内置 `agy-colab-panel-sniper` MCP）负责**查精确剩余 CU 余额、实时监控 RAM/VRAM、4 分钟后台保活、自动排队抢稀缺 GPU 以及一键释放**；官方 Colab MCP 则提供 `execute_code`、`create_session`、`list_runtimes` 等工具，让 AI 直接连上抢到的云端 GPU/TPU 实例运行 Python 代码。
+- **职责互补**：本插件（含内置 `agy-colab-panel` MCP）负责**查精确剩余 CU 余额、实时监控 RAM/VRAM、4 分钟后台保活、自动排队抢稀缺 GPU 以及一键释放**；官方 Colab MCP 则提供 `execute_code`、`create_session`、`list_runtimes` 等工具，让 AI 直接连上抢到的云端 GPU/TPU 实例运行 Python 代码。
 - **凭证可复用**：两者底层对接同一个 `colaboratory.googleapis.com` 服务，下方配置的同一个 GCP 项目与 OAuth 权限范围两边可直接共用。
 
 ## 安装方式
@@ -79,16 +79,83 @@ git clone https://github.com/cyscjl/agy-colab-panel.git "$env:USERPROFILE\.gemin
 5. **导入配置并授权登录**：点击面板右上角 **⚙ 设置图标**（或未配置时的 **前往配置 OAuth 凭证** 按钮），粘贴下载的 `client_secret.json` 全文保存（或直接将文件命名为 `client_secret.json` 放进 `%USERPROFILE%\.gemini\config\plugins\agy-colab-panel\`），返回主面板点击 **使用 Google 账号登录**。
    - **关键提醒**：浏览器跳转至 Google 授权页（提示未验证应用点「继续」后），在 **「选择应用可以访问哪些内容」** 页面，**务必勾选「全选」或勾选 Colaboratory 资源权限复选框**后再点「继续」，否则颁发的 Token 会缺少 Colab 权限。
 
+## 一条命令 Loopback 登录并导入（推荐）
+
+```bash
+node colab-login.mjs \
+  --data-dir "$HOME/.gemini/antigravity/sidecar_data/agy-colab-panel/colab/data" \
+  --quota-project YOUR_PROJECT_ID
+```
+
+这条命令会自动打开浏览器；你在 Google 页面完成登录和权限确认后，authorization code 会通过 `127.0.0.1` 回调自动返回，**无需复制粘贴**，随后自动执行面板导入。你仍需在浏览器中确认 Google 授权，不是无人值守登录。
+
+- `--data-dir PATH`：必须与面板使用相同的数据目录；上面的 sidecar 路径是本机已观察到的示例。
+- `--quota-project ID`：必需的 Google Cloud project ID，也可用 `COLAB_QUOTA_PROJECT`。必须是你拥有且已启用 `colaboratory.googleapis.com` 的项目；缺失或格式非法会在打开浏览器前中止。项目会保存到面板 `config.json` 和 broker 账号，后续 Colab 请求通过 `x-goog-user-project` 使用，不会发给 userinfo 或其他主机。
+- `--python PATH`：显式指定官方 CLI Python；也可用 `COLAB_CLI_PYTHON`。
+- `--config PATH`：自定义 public OAuth client 配置，默认依次使用 `~/.colab-cli-oauth-config.json` 和官方 CLI 内置配置。
+- `--timeout SECONDS`：浏览器授权等待时间，默认 300 秒。
+- `--no-open`：不自动打开浏览器，只打印授权 URL，适用于无图形界面环境。
+- `--force`：同邮箱已有其他登录方式的面板账号时，明确允许替换。
+
+**注意：成功登录会覆盖官方 CLI 当前 `google-colab-cli / oauth_token` 的登录态。** 新 credential 写入 keyring 前必须具有 refresh token、Colab 和 `userinfo.email` scope，并通过 Google userinfo（`email_verified === true`）及只读 Colab API 验证；state 不匹配或权限不足时中止，不写入 keyring，也不导入面板。
+
+如果登录已成功但后面的面板导入失败，命令会明确报告“部分成功”：此时只需运行 `node import-official-cli.mjs --data-dir <相同目录>` 重试导入，不需要重复 OAuth。Helper 依赖官方当前的 `_save_token_to_keyring`，官方 CLI 升级后需重新审查。当前已通过合成 OAuth server 的完整 loopback、PKCE、state、权限和 keyring 测试，以及90项完整回归。**真实 Google 登录、keyring 写入、面板导入、broker 强制续期和重启后的 sidecar 认证均已验证通过**；此前缺少 quota project 的 `403 SERVICE_DISABLED` 已通过 `--quota-project` 修复。实现见 [Loopback 决策记录](docs/decisions/2026-12-19-loopback-one-click-login.md)。
+
+## 从官方 `google-colab-cli` 导入并自动续期（Token Broker）
+
+本分支通过**本地 token broker** 复用官方 `google-colab-cli --auth oauth2` 登录，无需手动创建 `client_secret.json`。**refresh token 和 client secret 始终留在官方 CLI，面板只保存短期 access token，并自动续期。** 不增加网页导入路由，也不会把长期凭据复制进面板。
+
+### 使用步骤
+
+1. 先在官方 CLI 完成默认 OAuth2 登录：
+   ```bash
+   colab usage
+   ```
+   按终端提示打开授权链接，并把 Google 显示的授权码贴回终端。
+2. 在本插件根目录运行：
+   ```bash
+   node import-official-cli.mjs
+   ```
+   如果面板使用自定义数据目录，必须传入与面板相同的目录：
+   ```bash
+   node import-official-cli.mjs --data-dir /absolute/path/to/panel-data
+   ```
+3. 重新打开或刷新 Colab 面板。之后 access token 到期时，面板会通过 broker 自动换新；**不需要每次到期手工重导**。只有官方 CLI 切号、credential 被撤销、钥匙串锁定或网络持续失败时，才需要重新登录或导入。
+
+### 凭据如何流动
+
+1. Python helper 调用官方 `colab_cli.auth.get_credentials()`。官方代码负责 refresh、轮换及写回自己的 keyring；helper 阻止交互式登录，并只输出 `token + expiry_ms + scopes`。`expiry_ms` 使用 UTC epoch 毫秒，naive UTC 不会按本机时区再次偏移。
+2. Node 严格只接收这三个字段，拒绝任何额外字段。**refresh token 和 client secret 不会传给 Node 或写入面板。**
+3. 首次导入及每次 broker 续期都必须通过 Google userinfo（`email_verified === true`、邮箱与面板账号一致）和只读 `/v1beta/subscription` 验证。官方 CLI 切号或账号来源变化时中止，不覆盖新状态。
+4. 保存的是官方原始 expiry，不额外提前或推迟；请求中途遇到 401 时走现有强制刷新重试，避免人工提前时间造成重复刷新风暴。
+
+### 参数与安全边界
+
+- `--data-dir PATH`：显式指定面板数据目录；否则依次使用非空白的 `ANTIGRAVITY_EXECUTABLE_DATA_DIR` 和与 `main.mjs` 相同的 `plugin_data/agy-colab-panel` fallback。空白显式参数不会覆盖环境目录；相对路径统一相对于 `home` 解析，不依赖各进程 CWD。
+- `--quota-project ID`：Colab API 必需的 quota project，也可用 `COLAB_QUOTA_PROJECT` 或沿用面板 `config.json` 中已保存的项目；缺失或非法会在读取 credential 前中止。显式参数和环境变量都会持久化，供后续 broker 续期使用。
+- `--python PATH`：显式指定官方 CLI 所用 Python；也可用 `COLAB_CLI_PYTHON`。普通 uv 安装会自动定位，uvx、Windows 或自定义 backend 仍可能需要显式指定。
+- `--force`：仅同邮箱已有账号使用其他登录方式时才需要。旧的 `google-colab-cli-access-token` 账号可直接迁移到 broker，无需 `--force`；label、aliases 和非空 quota project 会保留。
+- `accounts.json.broker.lock` 覆盖 helper、验证和写入的完整 broker 流程，跨进程异步等待，支持同上下文嵌套调用；获得锁后会重新检查 token 是否仍有效，避免重复刷新。
+- `accounts.json.lock` 保护账号读取—修改—写入及冲突检查。 broker 写入只更新 token 字段，刷新期间修改的 label、aliases 等元数据不会被旧快照覆盖。
+- 旧 broker 账号在加载时立即清理并持久化遗留的 refresh token／client secret；旧 `token.json` 不再读取或迁移，提交前删除。legacy mirror 只作 best-effort 派生，失败不误报权威账号写入失败。
+- 普通面板刷新也检查 `auth_source` 和邮箱，已进行中的旧刷新不能在 broker 导入后重新写入长期凭据。普通面板 OAuth 登录明确标记 `auth_source=panel-oauth`。
+- POSIX 私有目录强制 `0700`、凭据文件强制 `0600`；子进程不使用 shell，Token 不进入 argv、环境变量、日志或错误信息；超时立即返回并升级 SIGKILL，对外错误统一脱敏。
+- 不会强行破坏其他进程的锁。崩溃遗留锁需在确认没有写入方后手动删除。
+
+**使用限制：** 官方 CLI 自身的独立命令不会遵守面板的 broker 锁。不要让直接的 `colab` 登录／刷新命令与面板 broker 同时操作同一把钥匙串，每次只允许一个认证写入方，避免官方 keyring 的读取—刷新—写回发生竞态。
+
+这是第三方适配，不是 Google 官方插件功能。Helper 为避免交互登录而封装官方当前的私有 `_run_remote_flow`，官方 CLI 版本变化后需要重新审查。当前已完成合成凭据测试，**真实 Google 账号、真实钥匙串和 Antigravity 宿主端到端仍未验证**。实现取舍见 [broker 决策记录](docs/decisions/2026-12-19-official-cli-token-broker.md) 和 [安全验收记录](docs/decisions/2026-12-18-security-review-and-cli-pivot.md)。
+
 ## 常见问题排查（FAQ）
 
 ### 1. 报错 `订阅 / 实例 / 规格: [PERMISSION_DENIED] Request had insufficient authentication scopes.`
 该报错**不是**缺少其他 Google Cloud API，而是当前本地保存的 OAuth 访问令牌缺少 `https://www.googleapis.com/auth/colaboratory` 权限范围（常见原因：GCP「数据访问」未添加上述 Scope，或在浏览器 Google 授权页面漏勾了 Colaboratory 细分权限复选框）。解决步骤：
 1. 确认已在当前 GCP 项目启用 <a href="https://console.cloud.google.com/apis/library/colaboratory.googleapis.com" target="_blank" rel="noopener noreferrer"><code>colaboratory.googleapis.com</code></a>，并在 <a href="https://console.cloud.google.com/auth/scopes" target="_blank" rel="noopener noreferrer"><strong>数据访问（Data Access）</strong></a> 中添加了 `https://www.googleapis.com/auth/colaboratory`、`https://www.googleapis.com/auth/userinfo.email`、`openid` 并保存。
 2. 直接点击面板报错提示下方的 **重新授权** 按钮（或点右上角 **⚙ → 退出登录** 后重新登录），在网页弹出 **「选择 `<应用名>` 可以访问哪些内容」** 时，**确保勾选 Colaboratory 相关的权限复选框（或点全选）** 后再点击继续。（若网页未再次弹出权限勾选框，可前往 <a href="https://myaccount.google.com/connections" target="_blank" rel="noopener noreferrer">Google 账号第三方应用管理</a> 移除你自建的 OAuth 应用后再重新授权。）
-> **注**：如果你登录时已勾选了权限框，只是当时忘了在 GCP 开启 `colaboratory.googleapis.com` API，去网页开启 API 后切回 Antigravity 面板会自动刷新 `access_token` 并重试生效，无需重新登录。
+> **注**：如果你登录时已勾选了权限框，只是当时忘了在 GCP 开启 `colaboratory.googleapis.com` API，去网页开启 API 后，普通 `panel-oauth` 账号会使用自身 refresh token 自动重试；broker 账号则会通过官方 CLI 自动续期，无需手动重导。
 
-### 2. Token 每小时自动刷新会导致正在运行的 Colab 实例断开吗？
-不会。凭证轮换**不会回收或重启云端实例**，显存与正在跑的训练进程都会继续运行。本插件后台进程会自动换新 1 小时有效的 OAuth 令牌并在 4 分钟巡检时拉取最新实例代理凭证，确保监控、保活与抢算力不中断。需注意：
+### 2. Token 自动续期会导致正在运行的 Colab 实例断开吗？
+不会。凭证轮换**不会回收或重启云端实例**，显存与正在跑的训练进程都会继续运行。普通 `panel-oauth` 账号使用自身 refresh token 自动换新；broker 账号通过官方 CLI 自动换新短期 access token，面板不保存 refresh token。需注意：
 - 自建 GCP OAuth 应用若处于「测试（Testing）」状态，Google 颁发的 `refresh_token` 约 **7 天**后会过期，届时重新登录一次即可；
 - 后台保活仅防止约 90 分钟闲置断开，Colab 单次最长运行上限（Free 约 12h / Pro 约 24h）及 CU 耗尽仍会触发回收。
 

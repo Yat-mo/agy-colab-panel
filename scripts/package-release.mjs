@@ -17,6 +17,9 @@ const INCLUDE_TOP_LEVEL = [
   'LICENSE',
   'README.md',
   'CHANGELOG.md',
+  'import-official-cli.mjs',
+  'colab-login.mjs',
+  'docs',
   'assets',
   'sidecars',
   'skills',
@@ -37,7 +40,7 @@ const EXCLUDE_BASENAMES = new Set([
 function shouldCopy(srcPath) {
   const base = path.basename(srcPath);
   if (EXCLUDE_BASENAMES.has(base)) return false;
-  if (base.endsWith('.log') || base.endsWith('.tmp') || base.endsWith('.zip')) return false;
+  if (base.endsWith('.log') || base.endsWith('.tmp') || base.endsWith('.zip') || base.endsWith('.lock')) return false;
   return true;
 }
 
@@ -101,7 +104,18 @@ try {
   }
 
   const packagedFiles = collectFiles(stagingDir);
-  const required = ['plugin.json', 'mcp_config.json', 'sidecars/colab/main.mjs', 'sidecars/colab/sidecar.json'];
+  const required = [
+    'plugin.json',
+    'mcp_config.json',
+    'import-official-cli.mjs',
+    'colab-login.mjs',
+    'sidecars/colab/main.mjs',
+    'sidecars/colab/data-dir.mjs',
+    'sidecars/colab/official-colab-cli-auth.mjs',
+    'sidecars/colab/official_cli_access_token.py',
+    'sidecars/colab/official_cli_loopback_login.py',
+    'sidecars/colab/sidecar.json',
+  ];
   for (const req of required) {
     if (!packagedFiles.includes(req)) {
       throw new Error(`Packaged archive is missing required file: ${req}`);

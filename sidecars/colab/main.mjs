@@ -12,9 +12,13 @@ import {
   deriveAccountLabel,
   escapeHtml,
   hasUsableAccountToken,
+  isAccessTokenUnexpired,
+  isOfficialCliBrokerAccount,
   readJsonSafe,
   writeJsonSafe,
 } from './accounts.mjs';
+import { resolvePanelDataDir } from './data-dir.mjs';
+import { refreshOfficialCliBrokerAccount } from './official-colab-cli-auth.mjs';
 import { getDevToolsPortFile, startNativeOverviewIntegration } from './native-overview.mjs';
 import { inspectOverviewShortcuts, setOverviewShortcutsEnabled } from './overview-launcher.mjs';
 import {
@@ -39,9 +43,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const INDEX_HTML_PATH = path.join(__dirname, 'index.html');
 const PLUGIN_ROOT = path.resolve(__dirname, '..', '..');
 
-const DATA_DIR =
-  process.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR ||
-  path.join(os.homedir(), '.gemini', 'antigravity', 'plugin_data', 'agy-colab-panel');
+const DATA_DIR = resolvePanelDataDir({ env: process.env, home: os.homedir() });
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
 
@@ -186,6 +188,7 @@ const {
   saveAccountsStore,
   resolveAccount,
   upsertAccount,
+  upsertAccountWithAuthSourceCheck,
   hydrateLegacyAccountEmail,
   clearAccountTokens,
   clearAllTokens,
@@ -480,6 +483,8 @@ async function startOAuthFlow(options = {}) {
               token_type: tokenJson.token_type || 'Bearer',
               scope: grantedScope || OAUTH_SCOPE,
               expiry_date: Date.now() + Number(tokenJson.expires_in || 3600) * 1000 - 60_000,
+              token_uri: OAUTH_TOKEN_URL,
+              auth_source: 'panel-oauth',
             };
             if (saveCustomOAuth) {
               accPayload.client_id = oauthClientId;
@@ -627,16 +632,42 @@ async function getValidAccessToken(accountHintOrOpts = null, maybeOpts = {}) {
   const { forceRefresh = false, minRefreshGapMs = 10_000 } = opts || {};
 
   const token = resolveAccount(accountHint);
-  if (!token || !token.access_token) return null;
+  if (!token || (!token.access_token && !token.refresh_token && !isOfficialCliBrokerAccount(token))) return null;
 
   const rt = getAccountRuntime(token.id);
-  const notExpired = Boolean(token.expiry_date && Date.now() < token.expiry_date);
+  const notExpired = isAccessTokenUnexpired(token);
   if (!forceRefresh && notExpired) {
     return token.access_token;
   }
 
   if (forceRefresh && notExpired && Date.now() - rt.lastForcedRefreshAt < minRefreshGapMs) {
     return token.access_token;
+  }
+
+  if (isOfficialCliBrokerAccount(token)) {
+    if (!rt.refreshInFlight) {
+      rt.refreshInFlight = (async () => {
+        if (forceRefresh) rt.lastForcedRefreshAt = Date.now();
+        try {
+          const updated = await refreshOfficialCliBrokerAccount({
+            accountStore,
+            accountId: token.id,
+            quotaProjectId: loadConfig().quota_project_id,
+            proxyFetch,
+            forceRefresh,
+            now: Date.now(),
+          });
+          rt.lastPermOrAuthError = false;
+          return updated?.access_token || null;
+        } catch {
+          rt.lastPermOrAuthError = true;
+          return notExpired ? token.access_token : null;
+        }
+      })().finally(() => {
+        rt.refreshInFlight = null;
+      });
+    }
+    return await rt.refreshInFlight;
   }
 
   if (!token.refresh_token) {
@@ -679,18 +710,33 @@ async function getValidAccessToken(accountHintOrOpts = null, maybeOpts = {}) {
           return notExpired ? latest.access_token : null;
         }
 
-        const updated = upsertAccount(
+        const updated = upsertAccountWithAuthSourceCheck(
           {
-            ...latest,
+            id: latest.id,
+            email: latest.email,
             access_token: data.access_token,
             refresh_token: data.refresh_token || latest.refresh_token,
+            token_type: data.token_type || latest.token_type || 'Bearer',
             scope: data.scope || latest.scope || '',
             expiry_date: Date.now() + Number(data.expires_in || 3600) * 1000 - 60_000,
+            client_id: oauthCfg.client_id,
+            client_secret: oauthCfg.client_secret,
+            quota_project_id: oauthCfg.quota_project_id,
+            token_uri: OAUTH_TOKEN_URL,
+            auth_source: 'panel-oauth',
           },
-          { setActive: false }
+          {
+            setActive: false,
+            requiredAuthSource: ['panel-oauth', ''],
+            requiredEmail: latest.email,
+          }
         );
         return updated?.access_token || data.access_token;
-      } catch {
+      } catch (error) {
+        if (error?.code === 'CLIENT_IDENTITY_CONFLICT') {
+          rt.lastPermOrAuthError = true;
+          return null;
+        }
         return notExpired ? latest.access_token : null;
       }
     })().finally(() => {
@@ -2370,7 +2416,7 @@ app.api('/api/panel/status', async () => {
     proxy,
     mcpBridge: {
       ready: fs.existsSync(BRIDGE_PATH),
-      serverName: 'agy-colab-panel-sniper',
+      serverName: 'agy-colab-panel',
       toolsCount: 8,
     },
     authenticated: Boolean(auth.authenticated),

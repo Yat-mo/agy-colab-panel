@@ -1,6 +1,6 @@
 {
   "mcpServers": {
-    "agy-colab-panel-sniper": {
+    "agy-colab-panel": {
       "command": "node",
       "args": [
         "-e",

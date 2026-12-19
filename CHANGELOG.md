@@ -2,6 +2,61 @@
 
 All notable changes to `agy-colab-panel` are documented in this file.
 
+## [1.7.1] - 2026-12-19
+
+### Added
+- 新增 `--quota-project ID` 和 `COLAB_QUOTA_PROJECT`：在浏览器或读取 keyring 前验证 Google Cloud project ID，并将项目保存到面板 `config.json` 与 broker 账号，供后续自动续期使用。
+- Loopback 预验证、官方 CLI 导入、broker 续期及统一 proxy 的 Colab 请求现在携带 `x-goog-user-project`；仅限 `colaboratory.googleapis.com`，不会发给 userinfo、token 或其他主机。
+
+### Fixed
+- 修复真实 Google 返回 `403 SERVICE_DISABLED` 时缺少 quota project 的问题。
+- 环境变量方式导入也会持久化项目，避免后续 broker 刷新缺头；broker 同时支持账号项目和配置项目回退。
+- 含 quota project 的 Colab 请求禁止跟随重定向，跨源清理列表同步加入 `x-goog-user-project`，防止项目 ID泄漏到其他主机。
+- 独立 import 在读取 credential 或发起网络前拒绝缺失、非法项目 ID。
+
+## [1.7.0] - 2026-12-19
+
+### Added
+- 新增 `node colab-login.mjs` 一条命令 loopback 登录：自动打开浏览器、本机回调自动回收 authorization code，成功后自动执行面板导入，无需复制粘贴授权码。
+- 使用官方 `google-auth-oauthlib` 的 state、PKCE 和 loopback 实现；新 credential 写入官方 keyring 前必须通过 scope、refresh token、Google userinfo 和 Colab 只读 API 检查。
+- 新增 `--data-dir`、`--python`、`--config`、`--timeout`、`--no-open` 和 `--force` 参数；浏览器未自动打开时仍显示授权 URL。
+
+### Security
+- Helper 只输出 `AUTH_URL`、`STATUS` 和静态 `ERROR` 代码，不输出授权码、token、响应正文或 traceback；Node 不转发原始 stderr。
+- state 不匹配、缺少 Colab/userinfo.email scope 或没有 refresh token 时，在写入 keyring 和面板导入前中止。
+- 登录成功但后续面板导入失败时明确报告部分成功，提示只需重跑 `node import-official-cli.mjs`，避免误导用户重复 OAuth。
+
+## [1.6.1] - 2026-12-19
+
+### Fixed
+- 将内置 MCP server 从冗余的 `agy-colab-panel-sniper` 改名为 `agy-colab-panel`，使完整工具名符合宿主的64字符上限；原 `colab_runtime_keepalive` 的66字符名称会被新宿主拒绝。
+- 配置、sidecar、Skill、README 和测试同步更新，并新增完整工具名长度回归检查。
+
+## [1.6.0] - 2026-12-19
+
+### Added
+- 新增官方 CLI token broker 自动续期：过期的官方 CLI 账号会通过本地 Python helper 调用官方 `get_credentials()` 换新短期 access token，refresh token 及轮换仍由官方 CLI 持有，不复制进面板。
+- 每次 broker 续期都验证 Google userinfo 邮箱与只读 Colab API，官方 CLI 切号或账号来源变化时中止，不同步覆盖。
+- 旧的 `google-colab-cli-access-token` 账号可直接迁移到 `google-colab-cli-broker`，重新导入无需 `--force`。
+
+### Security
+- broker 的账号查询、邮箱/来源检查与写入使用同一账号锁事务；刷新期间账号被改动会中止，不覆盖新状态。
+- Helper 输出仍严格限制为 `token + expiry_ms + scopes`，不接收 refresh token 或 client secret；交互登录、错误脱敏和硬超时保护保持不变。
+
+## [1.5.0] - 2026-12-18
+
+### Added
+- 新增根目录 `import-official-cli.mjs` 及 Python helper：用户可在终端显式导入官方 `google-colab-cli --auth oauth2` 的**短期 access token**，无需手动创建 `client_secret.json`。
+- 官方 Python 代码负责 refresh token 与轮换；Node／面板只接收 `token + expiry_ms + scopes`，不接收或保存 refresh token、client secret。到期后需重新导入，本版本不承诺自动续期。
+- 导入前通过 Google userinfo（要求 `email_verified === true`）和只读 Colab API 验证身份与实际权限。
+
+### Security
+- 删除初版网页导入路由及 UI；数据目录解析与面板 fallback 一致，自定义目录需显式 `--data-dir`。
+- 账号写入增加跨进程共享锁和原子替换，冲突检查与写入在同一锁事务内；不会强行破坏其他进程的锁，崩溃遗留锁需确认后手动处理。导入版不读取或迁移旧 legacy token 镜像，并在提交前删除且不重建；普通面板登录明确标记 `panel-oauth`。
+- 替换其他登录方式的同邮箱账号必须显式 `--force`；旧 refresh token／client secret 会被清除，标签、aliases 和非空 quota project 保留。
+- 错误统一脱敏，子进程超时立即返回并升级 SIGKILL；POSIX 私有目录强制 `0700`、凭据文件强制 `0600`。
+- 修复空或纯空白 access token 被误判为未过期的问题，并新增双进程写入、失败不落盘和凭据泄漏测试。
+
 ## [1.4.1] - 2026-12-15
 
 ### Changed & Fixed

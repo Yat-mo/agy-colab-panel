@@ -10,8 +10,10 @@ import {
   unpatchDesktopEntry,
 } from '../sidecars/colab/overview-launcher.mjs';
 import {
+  createColabProxyFetcher,
   isValidProxyBypass,
   isValidProxyUrl,
+  isValidQuotaProjectId,
   maskProxyUrl,
   normalizeProxyBypass,
   normalizeProxyUrl,
@@ -63,6 +65,36 @@ test('proxy URL validation, normalization, masking, and bypass rules', () => {
   assert.ok(bypass.includes('example.local'));
 });
 
+test('proxy fetch adds a validated quota project header exactly once', async () => {
+  let seen;
+  const fallback = async (url, options) => {
+    seen = { url, options };
+    return { ok: true, status: 200 };
+  };
+  const fetcher = createColabProxyFetcher({
+    getConfig: () => ({ quota_project_id: 'synthetic-project', proxy_enabled: false }),
+    env: {},
+    fallback,
+  });
+  await fetcher('https://colaboratory.googleapis.com/v1beta/subscription', {
+    headers: { Authorization: 'Bearer synthetic' },
+  });
+  assert.equal(seen.options.headers['x-goog-user-project'], 'synthetic-project');
+  assert.equal(seen.options.redirect, 'error');
+  await fetcher('https://openidconnect.googleapis.com/v1/userinfo', { headers: {} });
+  assert.equal(seen.options.headers['x-goog-user-project'], undefined);
+  assert.notEqual(seen.options.redirect, 'error');
+  await fetcher('https://colaboratory.googleapis.com/v1beta/subscription', {
+    headers: { 'X-Goog-User-Project': 'synthetic-project' },
+  });
+  assert.equal(
+    Object.keys(seen.options.headers).filter((key) => key.toLowerCase() === 'x-goog-user-project').length,
+    1
+  );
+  assert.equal(isValidQuotaProjectId('synthetic-project'), true);
+  assert.equal(isValidQuotaProjectId('INVALID_ID'), false);
+});
+
 test('mcp-server exposes all 8 expected tools including multi-account switch', () => {
   const src = fs.readFileSync(path.join(ROOT, 'sidecars/colab/mcp-server.mjs'), 'utf8');
   const expectedTools = [
@@ -77,6 +109,14 @@ test('mcp-server exposes all 8 expected tools including multi-account switch', (
   ];
   for (const tool of expectedTools) {
     assert.ok(src.includes(`name: '${tool}'`), `Expected MCP tool "${tool}" to be defined`);
+  }
+  const mcpConfig = JSON.parse(fs.readFileSync(path.join(ROOT, 'mcp_config.json'), 'utf8'));
+  const pluginManifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'plugin.json'), 'utf8'));
+  const serverName = Object.keys(mcpConfig.mcpServers)[0];
+  assert.equal(serverName, 'agy-colab-panel');
+  const prefix = `mcp_${pluginManifest.name}_${serverName}_`;
+  for (const tool of expectedTools) {
+    assert.ok(prefix.length + tool.length <= 64, `Full MCP tool name too long: ${prefix}${tool}`);
   }
 });
 

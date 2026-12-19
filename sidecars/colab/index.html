@@ -1611,7 +1611,7 @@
       <ul class="guide-list">
         <li><strong>独立后台保活</strong>：Sidecar 每 4 分钟巡检并向空闲内核发静默 WebSocket 心跳（重置约 90m 闲置释放倒计时），忙碌内核仅发状态探针不干扰训练；关闭本窗口或概览后仍持续生效。</li>
         <li><strong>Token 自动续期</strong>：Google 签发的 OAuth 令牌与实例代理凭证均约 60m 失效，<strong>本插件后台进程</strong>会自动用 <code>refresh_token</code> 换新令牌并在巡检时拉取新代理凭证，避免 1 小时后因凭证过期导致监控、保活和抢算力中断；凭证轮换<strong>不会回收或重启云端实例</strong>，仅在 GCP 测试模式下 Refresh Token 约 7 天过期时需重新登录。</li>
-        <li><strong>内置 MCP 自动注入</strong>：插件自动向 Antigravity 注入 <code>agy-colab-panel-sniper</code>（8 个工具，支持多账号切换），AI 可直接查 CU 余额、排队抢算力、开关保活与释放实例，与本面板共享实时状态；搭配 Google 官方 Colab MCP 可直接在抢到的 GPU 上执行代码。</li>
+        <li><strong>内置 MCP 自动注入</strong>：插件自动向 Antigravity 注入 <code>agy-colab-panel</code>（8 个工具，支持多账号切换），AI 可直接查 CU 余额、排队抢算力、开关保活与释放实例，与本面板共享实时状态；搭配 Google 官方 Colab MCP 可直接在抢到的 GPU 上执行代码。</li>
         <li><strong>免 TUN 代理与智能退让</strong>：内置 HTTP / HTTPS / SOCKS5 与 WebSocket 代理隧道（设置页可一键自动检测并测试连通，即时生效无需重启）；若检测到 Agy Powertools 或其他插件已开启免 TUN，本插件会自动智能退让并直接复用其代理；未配置时自动回退系统代理，不可用再直连。</li>
         <li><strong>时长与额度上限</strong>：保活仅防闲置断开，Colab 单次最长运行上限（Free 约 12h / Pro 约 24h）及 CU 耗尽仍会触发回收。</li>
       </ul>

@@ -14,6 +14,12 @@ const UNSAFE_CHARS = /[\x00-\x1f\x7f\s'"`\\;$|&<>]/;
 const UNSAFE_BYPASS_CHARS = /[\x00-\x1f\x7f'"`\\$|&<>]/;
 const REQUIRED_LOOPBACK = ['localhost', '127.0.0.1', '::1'];
 const PROXY_ENV_KEYS = ['HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'ALL_PROXY', 'all_proxy'];
+const QUOTA_PROJECT_PATTERN = /^[a-z][a-z0-9-]{4,28}[a-z0-9]$/;
+
+export function isValidQuotaProjectId(value) {
+  return typeof value === 'string' && QUOTA_PROJECT_PATTERN.test(value.trim());
+}
+
 const SYSTEM_PROXY_TTL_MS = 30_000;
 const systemProxyCache = new WeakMap();
 
@@ -216,6 +222,7 @@ function defaultPortForProtocol(protocol) {
 
 const CROSS_ORIGIN_STRIP_HEADERS = new Set([
   'authorization',
+  'x-goog-user-project',
   'x-goog-api-key',
   'ocp-apim-subscription-key',
   'ocp-apim-subscription-region',
@@ -1264,7 +1271,22 @@ export function createColabProxyFetcher({
   return async (url, options = {}) => {
     const rawUrl = String(url);
     const protocol = /^http:/i.test(rawUrl) ? 'http:' : 'https:';
-    const resolved = resolveEffectiveColabProxy({ config: getConfig(), home, env, protocol });
+    const config = getConfig();
+    const quotaProjectId = String(config.quota_project_id || env.COLAB_QUOTA_PROJECT || '').trim();
+    let isColabApi = false;
+    try {
+      isColabApi = new URL(rawUrl).hostname === 'colaboratory.googleapis.com';
+    } catch {}
+    if (isColabApi && quotaProjectId && !isValidQuotaProjectId(quotaProjectId)) {
+      throw new Error('Invalid quota project ID');
+    }
+    const headers = { ...(options.headers || {}) };
+    if (isColabApi && quotaProjectId && !Object.keys(headers).some((key) => key.toLowerCase() === 'x-goog-user-project')) {
+      headers['x-goog-user-project'] = quotaProjectId;
+    }
+    options = { ...options, headers };
+    if (isColabApi && quotaProjectId) options.redirect = 'error';
+    const resolved = resolveEffectiveColabProxy({ config, home, env, protocol });
     const bypass = resolved.bypass;
     if (!/^https?:/i.test(rawUrl) || shouldBypassProxy(rawUrl, bypass)) {
       return fallback(url, options);

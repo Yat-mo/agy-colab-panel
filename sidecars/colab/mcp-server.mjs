@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
+import { resolvePanelDataDir } from './data-dir.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PLUGIN_MANIFEST_PATH = path.resolve(__dirname, '..', '..', 'plugin.json');
@@ -14,15 +15,15 @@ function readPluginVersion() {
       return raw.version.trim();
     }
   } catch {}
-  return '1.4.1';
+  return '1.7.1';
 }
 
 const SERVER_VERSION = readPluginVersion();
 
 const BRIDGE_CANDIDATES = [
   process.env.AGY_COLAB_BRIDGE_PATH,
+  path.join(resolvePanelDataDir({ env: process.env, home: os.homedir() }), 'bridge.json'),
   path.join(os.homedir(), '.gemini', 'antigravity', 'sidecar_data', 'agy-colab-panel', 'colab', 'data', 'bridge.json'),
-  path.join(os.homedir(), '.gemini', 'antigravity', 'plugin_data', 'agy-colab-panel', 'bridge.json'),
 ].filter(Boolean);
 
 function loadBridge() {
@@ -285,7 +286,7 @@ rl.on('line', async (line) => {
         protocolVersion: params?.protocolVersion || '2024-11-05',
         capabilities: { tools: {} },
         serverInfo: {
-          name: 'agy-colab-panel-sniper',
+          name: 'agy-colab-panel',
           version: SERVER_VERSION,
         },
       });
