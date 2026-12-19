@@ -40,6 +40,15 @@ test('panel ships its own confirm overlay and uses it for the cli-new guard', ()
   );
 });
 
+test('pending cli-reauth offers a focus-Terminal action', () => {
+  assert.match(PANEL_HTML, /id="focusTerminalBtn"/, 'focus Terminal button missing');
+  assert.match(PANEL_HTML, /\/api\/auth\/focus-terminal/, 'panel must call the focus-terminal endpoint');
+  assert.match(PANEL_HTML, /const cliPending = isCliReauthPending\(\);/, 'pending bar must track cli reauth');
+  const main = fs.readFileSync(path.join(ROOT, 'sidecars/colab/main.mjs'), 'utf8');
+  assert.match(main, /app\.api\('\/api\/auth\/focus-terminal'/, 'focus-terminal route not registered');
+  assert.match(main, /'auth\.focus-terminal'\(\)/, 'focus-terminal handler missing');
+});
+
 test('overview login defers cli-new confirmation to the side panel', () => {
   assert.match(OVERVIEW, /Colab 算力面板」确认后再登录/, 'overview must redirect cli-new to the side panel');
   assert.equal(

@@ -116,13 +116,16 @@ const TERMINAL_LAUNCHER = `on run argv
   set stateDir to item 3 of argv
   set quotaProject to item 4 of argv
   set identityFile to stateDir & "/helper.pid"
-  set commandText to "exec " & (quoted form of pythonPath) & " " & (quoted form of helperPath) & " --state-dir " & (quoted form of stateDir) & " --quota-project " & (quoted form of quotaProject)
+  -- Terminal 继承的 TMPDIR 未必同 sidecar 一样（例如 app 由其他 app 启动时会带住对方 env），
+  -- helper 会用 tempfile.gettempdir() 校验 state dir 的父目录，所以这里强制把 TMPDIR 对齐到 state dir 的父目录。
+  set tempRoot to do shell script "dirname " & (quoted form of stateDir)
+  set commandText to "exec env TMPDIR=" & (quoted form of tempRoot) & " " & (quoted form of pythonPath) & " " & (quoted form of helperPath) & " --state-dir " & (quoted form of stateDir) & " --quota-project " & (quoted form of quotaProject)
   tell application "Terminal"
     activate
     do script commandText
   end tell
   set waited to 0
-  repeat while waited < 100
+  repeat while waited < 300
     try
       set identityAlias to POSIX file identityFile as alias
       exit repeat
@@ -296,7 +299,7 @@ export function createOfficialCliReauthManager(options = {}) {
   const tempRoot = path.resolve(options.tempRoot || os.tmpdir());
   const home = options.home || os.homedir();
   const timeoutMs = options.timeoutMs ?? DEFAULT_CLI_REAUTH_TIMEOUT_MS;
-  const launchTimeoutMs = options.launchTimeoutMs ?? 15_000;
+  const launchTimeoutMs = options.launchTimeoutMs ?? 35_000;
   const pollIntervalMs = options.pollIntervalMs ?? DEFAULT_CLI_REAUTH_POLL_MS;
   const cancelGraceMs = options.cancelGraceMs ?? DEFAULT_CLI_REAUTH_CANCEL_GRACE_MS;
   const refreshAccount = options.refreshAccount || refreshOfficialCliBrokerAccount;

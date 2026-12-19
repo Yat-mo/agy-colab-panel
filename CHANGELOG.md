@@ -2,6 +2,16 @@
 
 All notable changes to `agy-colab-panel` are documented in this file.
 
+## [1.9.2] - 2026-12-19
+
+### Fixed
+- **「請在 Terminal 授權」但用戶睇唔到 Terminal**：官方 CLI 流程靠 AppleScript 開 Terminal，視窗會被全屏 Space／其他窗擋住，看起來仍然係「點了沒反應」。等待授權時新增「顯示 Terminal」按鈕（`POST /api/auth/focus-terminal` → `osascript` 把 Terminal 帶到前台），並且 pending 狀態列不再只在有帳號時才顯示。
+- **Terminal 啟動慢就被判失敗**：AppleScript 等 helper 身分檔只等 10 秒、Node 啟動超時 15 秒；Terminal 忙／剛由背景喚起時 python 起得慢，Node 先判 `TERMINAL_LAUNCH_FAILED` 並刪掉狀態目錄，helper 隨後一開就寫唔到狀態（Terminal 顯示 `REAUTH_ERROR=REAUTH_STATUS_WRITE_FAILED`）。現改為 AppleScript 等 30 秒、Node 啟動超時 35 秒。
+- **TMPDIR 不一致導致 helper 拒絕狀態目錄**：Terminal 繼承的 `TMPDIR` 未必等於 sidecar 的 `os.tmpdir()`（例如 Antigravity 由其他 app 啟動時會帶住對方 env），helper 的 `tempfile.gettempdir()` 校驗就會失敗，Terminal 只顯示 `REAUTH_ERROR=REAUTH_STATUS_WRITE_FAILED`。現於 launcher 強制 `TMPDIR=<state dir 父目錄>` 再 exec python。
+
+### 验证边界
+- `npm run check`、`node --test`（150 項）全過；`focus-terminal` 只喺 macOS 執行，非 macOS 直接回錯誤。
+
 ## [1.9.1] - 2026-12-19
 
 ### Fixed

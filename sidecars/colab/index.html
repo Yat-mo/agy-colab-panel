@@ -1493,6 +1493,7 @@
       <div class="row">
         <span class="muted" id="authPendingText">正在等待浏览器完成 Google OAuth 授权...</span>
         <div class="row-actions">
+          <button type="button" class="btn btn-sm" id="focusTerminalBtn" hidden>显示 Terminal</button>
           <button type="button" class="btn btn-sm" id="copyPendingAuthUrlBtn">复制链接</button>
           <button type="button" class="btn btn-sm btn-danger" id="cancelAuthBtn">取消授权</button>
         </div>
@@ -1825,6 +1826,7 @@
         accountsCardList: document.getElementById('accountsCardList'),
         authPendingBar: document.getElementById('authPendingBar'),
         authPendingText: document.getElementById('authPendingText'),
+        focusTerminalBtn: document.getElementById('focusTerminalBtn'),
         copyPendingAuthUrlBtn: document.getElementById('copyPendingAuthUrlBtn'),
         cancelAuthBtn: document.getElementById('cancelAuthBtn'),
         cancelGuestAuthBtn: document.getElementById('cancelGuestAuthBtn'),
@@ -2615,8 +2617,9 @@
       function renderHeroAndSwitches() {
         renderAccountsCards();
         const hasAccounts = Array.isArray(state.accounts) && state.accounts.length > 0;
-        el.authPendingBar.hidden = !(state.loginState === 'pending' && (hasAccounts || state.addAccountOpen));
         const cliPending = isCliReauthPending();
+        el.authPendingBar.hidden = !(state.loginState === 'pending' || cliPending);
+        el.focusTerminalBtn.hidden = !cliPending;
         el.authPendingText.textContent = cliPending
           ? (state.cliReauth?.status === 'refreshing'
             ? '官方 CLI 已保存 credential，正在读取、验证并更新面板账号...'
@@ -3860,6 +3863,17 @@
       el.copyPendingAuthUrlBtn.addEventListener('click', () => {
         if (state.authUrl) {
           navigator.clipboard?.writeText(state.authUrl).then(() => showToast('已复制链接'));
+        }
+      });
+
+      // Terminal 可能被其他视窗挡住（全屏 Space、最小化），一键把它带到前台。
+      el.focusTerminalBtn.addEventListener('click', async () => {
+        try {
+          const res = await callApi('/api/auth/focus-terminal', {});
+          if (res?.ok === false) throw new Error(res.error || '无法唤出 Terminal');
+          showToast('已切换到 Terminal');
+        } catch (err) {
+          showToast(err.message || String(err));
         }
       });
 

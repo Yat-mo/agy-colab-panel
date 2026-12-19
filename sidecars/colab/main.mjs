@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -2119,6 +2119,29 @@ const apiHandlers = {
       return { ok: false, error: err.message || String(err) };
     }
   },
+  // Terminal 由 AppleScript 啟動後可能被其他視窗／全屏 Space 擋住，
+  // 面板提供一键把 Terminal 帶到前台，避免用戶以為「點了沒反應」。
+  async 'auth.focus-terminal'() {
+    if (process.platform !== 'darwin') {
+      return { ok: false, error: '官方 CLI Terminal 授权仅支持 macOS。' };
+    }
+    try {
+      await new Promise((resolve, reject) => {
+        execFile(
+          '/usr/bin/osascript',
+          [
+            '-e', 'tell application "Terminal" to activate',
+            '-e', 'tell application "Terminal" to set frontmost of front window to true',
+          ],
+          { timeout: 4000 },
+          (err) => (err ? reject(err) : resolve())
+        );
+      });
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err?.message || String(err) };
+    }
+  },
   async 'auth.cancel'() {
     oauthFlowGeneration += 1;
     const pendingCancelCount = cliReauthPendingStarts.cancelAll();
@@ -2736,6 +2759,7 @@ app.api('/api/status', async () => await apiHandlers.status());
 app.api('/api/config/save', async (data = {}) => await apiHandlers['config.save'](data));
 app.api('/api/auth/login', async (data = {}) => await apiHandlers['auth.login'](data));
 app.api('/api/auth/cancel', async () => await apiHandlers['auth.cancel']());
+app.api('/api/auth/focus-terminal', async () => await apiHandlers['auth.focus-terminal']());
 app.api('/api/auth/logout', async (data = {}) => await apiHandlers['auth.logout'](data));
 app.api('/api/accounts/list', async () => await apiHandlers['accounts.list']());
 app.api('/api/accounts/switch', async (data = {}) => await apiHandlers['accounts.switch'](data));
