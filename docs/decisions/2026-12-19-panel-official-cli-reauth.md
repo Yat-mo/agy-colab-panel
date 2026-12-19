@@ -2,7 +2,7 @@
 
 - 日期：2026-12-19
 - 版本：`1.8.0`
-- 分支：`main`（工作树改动，尚未提交）
+- 分支：`main`（已提交并推送）
 - 状态：已安装，宿主鉴权与当前登录验证通过；真实 Terminal 按钮端到端待用户操作
 
 ## 用户请求与背景
@@ -64,4 +64,5 @@ Python 在官方保存前后检查目录 inode、权限、`running` 和 `cancel`
 - 安装包：`$HOME/Documents/Alma/2026-12-18/greeting/outputs/agy-colab-panel-cli-auth/agy-colab-panel/dist/agy-colab-panel.zip`，37 个文件，SHA-256 `3f430b1371279cb3b7a40b79f66ba85a0decdd69bbf24b2fd8850acad5708b4c`；已扫描无字节码、备份、对话或凭据文件。
 - 安装前备份：`$HOME/Documents/Alma/2026-12-18/greeting/outputs/agy-colab-panel-cli-auth/backups/agy-colab-panel-pre-v1.8.0-20261219-194048`。
 - 已安装到 `$HOME/.gemini/config/plugins/agy-colab-panel`。sidecar 热重载后 `/api/panel/status` 返回版本 `1.8.0`；无 token／错误 token 均返回 401，正确 token 返回 200；当前 broker 账号 `authenticated=true`、`login_state=idle`。
+- 功能提交 `524fecf54ff5f2448c2c44b74382591fab213767` 已推送到 `publish/main`；远端 SHA 已核对一致。
 - **尚未完成**：用户实际点击「在 Terminal 重新授权」并完成 Google 授权的端到端验收。不得把安装成功或合成测试写成该验收已完成。
